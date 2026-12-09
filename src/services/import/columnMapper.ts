@@ -1,5 +1,10 @@
 import type { ColumnMapping, RawTransaction } from "../../types";
 import { rupeesToPaise } from "../../utils/currency";
+import {
+  inferDirectionFromNarration,
+  parseDirectionFromTypeOrToken,
+  reconcileDirectionsWithBalance,
+} from "./directionResolver";
 
 interface BankPreset {
   bankName: string;
@@ -127,30 +132,46 @@ export function detectBankAndMapping(headers: string[]): {
 
   const debitCol = findHeaderMatch(headers, [
     "withdrawal amt.",
+    "withdrawal amt",
     "withdrawal amount",
     "withdrawal (dr)",
+    "withdrawals",
     "withdrawal",
+    "debit amt",
     "debit amount",
     "debit(inr)",
+    "debit (dr)",
+    "debits",
     "debit",
+    "dr amt",
+    "dr amount",
+    "paid out",
+    "outflow",
     "spent",
     "dr",
   ]);
 
   const creditCol = findHeaderMatch(headers, [
     "deposit amt.",
+    "deposit amt",
     "deposit amount",
     "deposit (cr)",
+    "deposits",
     "deposit",
+    "credit amt",
     "credit amount",
     "credit(inr)",
+    "credit (cr)",
+    "credits",
     "credit",
+    "cr amt",
+    "cr amount",
+    "paid in",
+    "inflow",
     "received",
     "cr",
   ]);
 
-  // Note: If a statement has a Dr/Cr combined column (e.g. "Dr/Cr") AND an "Amount" column,
-  // don't let debitCol/creditCol swallow "Dr/Cr" as both debit & credit!
   const hasCombinedDrCrCol = Boolean(debitCol && creditCol && debitCol === creditCol);
 
   const effectiveDebit = hasCombinedDrCrCol ? undefined : debitCol;
@@ -158,15 +179,43 @@ export function detectBankAndMapping(headers: string[]): {
 
   const amountCol =
     !effectiveDebit && !effectiveCredit
-      ? findHeaderMatch(headers, ["amount(inr)", "transaction amount", "txn amount", "amount", "value"])
+      ? findHeaderMatch(headers, [
+          "amount(inr)",
+          "amount (inr)",
+          "transaction amount",
+          "txn amount",
+          "txn amt",
+          "amount",
+          "amt",
+          "value",
+        ])
       : undefined;
 
   const typeCol =
     amountCol || hasCombinedDrCrCol
-      ? findHeaderMatch(headers, ["dr / cr", "dr/cr", "cr/dr", "debit/credit", "txn type", "type", "indicator"])
+      ? findHeaderMatch(headers, [
+          "dr / cr",
+          "dr/cr",
+          "cr/dr",
+          "cr / dr",
+          "debit/credit",
+          "debit / credit",
+          "txn type",
+          "transaction type",
+          "type",
+          "indicator",
+          "d/c",
+          "dc",
+        ])
       : undefined;
 
-  const balanceCol = findHeaderMatch(headers, ["closing balance", "available balance", "balance", "bal"]);
+  const balanceCol = findHeaderMatch(headers, [
+    "closing balance",
+    "available balance",
+    "running balance",
+    "balance",
+    "bal",
+  ]);
   const refCol = findHeaderMatch(headers, [
     "chq./ref.no.",
     "chq/ref no",
@@ -220,7 +269,19 @@ export function mapRowsToRawTransactions(
   rows: Record<string, unknown>[],
   mapping: ColumnMapping
 ): MappingOutcome {
-  const rawTransactions: RawTransaction[] = [];
+  interface StagedRow {
+    dateStr: string;
+    description: string;
+    amount: number;
+    direction?: "debit" | "credit";
+    isExplicitColumn: boolean;
+    balance?: number;
+    referenceNumber?: string;
+    mcc?: string;
+    rowIndex: number;
+  }
+
+  const staged: StagedRow[] = [];
   let failedRows = 0;
   const dropReasons: MappingOutcome["dropReasons"] = {
     missingDate: 0,
@@ -254,33 +315,52 @@ export function mapRowsToRawTransactions(
       return;
     }
 
-    let debit = mapping.debit ? parseNumericField(row[mapping.debit]) : undefined;
-    let credit = mapping.credit ? parseNumericField(row[mapping.credit]) : undefined;
+    const rawDebitVal = mapping.debit ? row[mapping.debit] : undefined;
+    const rawCreditVal = mapping.credit ? row[mapping.credit] : undefined;
+    const debitParsed = parseNumericField(rawDebitVal);
+    const creditParsed = parseNumericField(rawCreditVal);
 
-    if (mapping.amount && (debit === undefined || debit === 0) && (credit === undefined || credit === 0)) {
+    const debitAbs = debitParsed !== undefined && debitParsed !== 0 ? Math.abs(debitParsed) : 0;
+    const creditAbs = creditParsed !== undefined && creditParsed !== 0 ? Math.abs(creditParsed) : 0;
+
+    let amount = 0;
+    let direction: "debit" | "credit" | undefined;
+    let isExplicitColumn = false;
+
+    if (creditAbs > 0 && debitAbs === 0) {
+      amount = creditAbs;
+      direction = "credit";
+      isExplicitColumn = true;
+    } else if (debitAbs > 0 && creditAbs === 0) {
+      amount = debitAbs;
+      direction = "debit";
+      isExplicitColumn = true;
+    } else if (debitAbs > 0 && creditAbs > 0) {
+      // Edge case: both mapped columns had non-zero numbers; check Cr/Dr token hints
+      const rawDStr = String(rawDebitVal ?? "");
+      const rawCStr = String(rawCreditVal ?? "");
+      if (parseDirectionFromTypeOrToken(rawCStr) === "credit" && parseDirectionFromTypeOrToken(rawDStr) !== "debit") {
+        amount = creditAbs;
+        direction = "credit";
+      } else {
+        amount = debitAbs;
+        direction = "debit";
+      }
+      isExplicitColumn = true;
+    } else if (mapping.amount) {
       const rawAmtStr = String(row[mapping.amount] ?? "").trim();
       const parsedAmt = parseNumericField(rawAmtStr);
       if (parsedAmt !== undefined && parsedAmt !== 0) {
-        const typeText = mapping.typeColumn ? String(row[mapping.typeColumn] ?? "").toUpperCase() : "";
-        const isCreditHint =
-          typeText.includes("CR") ||
-          typeText.includes("CREDIT") ||
-          /\bCR\b/i.test(rawAmtStr);
-        const isDebitHint =
-          typeText.includes("DR") ||
-          typeText.includes("DEBIT") ||
-          /\bDR\b/i.test(rawAmtStr) ||
-          parsedAmt < 0;
-
-        if (isCreditHint && !isDebitHint) {
-          credit = Math.abs(parsedAmt);
-        } else {
-          debit = Math.abs(parsedAmt);
-        }
+        amount = Math.abs(parsedAmt);
+        const typeText = mapping.typeColumn ? String(row[mapping.typeColumn] ?? "") : "";
+        direction =
+          parseDirectionFromTypeOrToken(rawAmtStr, typeText) ??
+          inferDirectionFromNarration(description) ??
+          undefined;
       }
     }
 
-    if ((debit === undefined || debit === 0) && (credit === undefined || credit === 0)) {
+    if (amount <= 0) {
       dropReasons.missingAmount++;
       recordDrop(
         idx,
@@ -297,16 +377,47 @@ export function mapRowsToRawTransactions(
       : undefined;
     const mcc = mapping.mcc ? String(row[mapping.mcc] ?? "").trim() || undefined : undefined;
 
-    rawTransactions.push({
-      date: dateStr,
+    staged.push({
+      dateStr,
       description,
-      debit: debit && debit > 0 ? Math.abs(debit) : undefined,
-      credit: credit && credit > 0 ? Math.abs(credit) : undefined,
+      amount,
+      direction,
+      isExplicitColumn,
       balance,
       referenceNumber,
       mcc,
       rowIndex: idx,
     });
+  });
+
+  // For single-amount rows (not explicit separate Debit/Credit columns),
+  // use running balance deltas to resolve exact Debit vs Credit direction!
+  const needsBalanceReconciliation = staged.some((s) => !s.isExplicitColumn);
+  const reconciled = needsBalanceReconciliation
+    ? reconcileDirectionsWithBalance(
+        staged.map((s) => ({
+          amount: s.amount,
+          balance: s.balance,
+          direction: s.direction,
+        }))
+      )
+    : null;
+
+  const rawTransactions: RawTransaction[] = staged.map((s, idx) => {
+    const finalDirection = s.isExplicitColumn
+      ? s.direction ?? "debit"
+      : reconciled?.resolvedDirections[idx] ?? s.direction ?? "debit";
+
+    return {
+      date: s.dateStr,
+      description: s.description,
+      debit: finalDirection === "debit" ? s.amount : undefined,
+      credit: finalDirection === "credit" ? s.amount : undefined,
+      balance: s.balance,
+      referenceNumber: s.referenceNumber,
+      mcc: s.mcc,
+      rowIndex: s.rowIndex,
+    };
   });
 
   return { rawTransactions, failedRows, dropReasons };

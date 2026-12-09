@@ -15,7 +15,14 @@ import { accountRepo, importProfileRepo } from "../database/repositories";
 import { buildHeadersSignature } from "../services/import/columnMapper";
 import { expenseEngine } from "../services/expenseEngine";
 import { useAppStore } from "../stores/appStore";
-import type { BankAccount, Category, ColumnMapping, ImportBatch, ImportPreview } from "../types";
+import type {
+  BankAccount,
+  Category,
+  ColumnMapping,
+  ImportBatch,
+  ImportPreview,
+  TransactionType,
+} from "../types";
 import { formatINR } from "../utils/currency";
 import { formatDateShort } from "../utils/dates";
 import {
@@ -179,6 +186,32 @@ export function ImportStatements({ accounts, categories, importBatches }: Import
     const updatedTxs = preview.transactions.map((t) =>
       t.tempId === tempId ? { ...t, forceKeep: !t.forceKeep } : t
     );
+    setPreview(
+      expenseEngine.summarizePreview({
+        ...preview,
+        transactions: updatedTxs,
+      })
+    );
+  }
+
+  function toggleRowDirection(tempId: string) {
+    if (!preview) return;
+    const updatedTxs = preview.transactions.map((t) => {
+      if (t.tempId !== tempId) return t;
+      const nextType: TransactionType = t.type === "debit" ? "credit" : "debit";
+      const nextCategory =
+        nextType === "credit" && t.categoryId === "other"
+          ? "other_income"
+          : nextType === "debit" && t.categoryId === "other_income"
+            ? "other"
+            : t.categoryId;
+      return {
+        ...t,
+        type: nextType,
+        isTransfer: false,
+        categoryId: nextCategory,
+      };
+    });
     setPreview(
       expenseEngine.summarizePreview({
         ...preview,
@@ -493,12 +526,36 @@ export function ImportStatements({ accounts, categories, importBatches }: Import
                       </p>
                       <p className="truncate text-[11px] text-slate-500">{tx.description}</p>
                     </td>
-                    <td className="whitespace-nowrap px-3 py-2 capitalize text-slate-300">{tx.type}</td>
+                    <td className="whitespace-nowrap px-3 py-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleRowDirection(tx.tempId)}
+                        title="Click to switch Debit / Credit"
+                        className={`rounded-md px-2 py-0.5 text-[10px] font-semibold capitalize ${
+                          tx.isTransfer || tx.type === "transfer"
+                            ? "bg-sky-500/20 text-sky-300"
+                            : tx.type === "credit" || tx.type === "refund"
+                              ? "bg-emerald-500/20 text-emerald-300"
+                              : "bg-rose-500/20 text-rose-300"
+                        }`}
+                      >
+                        {tx.type}
+                      </button>
+                    </td>
                     <td className="whitespace-nowrap px-3 py-2 text-slate-200">
                       {tx.isTransfer ? "Transfer" : categoryMap.get(tx.categoryId) ?? "Other"}{" "}
                       <span className="text-[10px] text-slate-500">({tx.classificationSource})</span>
                     </td>
-                    <td className="whitespace-nowrap px-3 py-2 text-right font-medium text-slate-100">
+                    <td
+                      className={`whitespace-nowrap px-3 py-2 text-right font-semibold ${
+                        tx.isTransfer || tx.type === "transfer"
+                          ? "text-sky-400"
+                          : tx.type === "credit" || tx.type === "refund"
+                            ? "text-emerald-400"
+                            : "text-rose-300"
+                      }`}
+                    >
+                      {tx.type === "credit" || tx.type === "refund" ? "+" : "-"}
                       {formatINR(tx.amount)}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2 text-center">

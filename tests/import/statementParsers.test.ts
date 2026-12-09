@@ -108,4 +108,75 @@ describe("Statement Parsers & Normalizer", () => {
     expect(parsed.rows[0].Debit).toBe("350.00");
     expect(parsed.rows[1].Credit).toContain("50,000.00");
   });
+
+  it("classifies PDF deposits vs withdrawals accurately using running balance in both ascending and descending order", () => {
+    // Ascending (oldest-first) where deposit narration has NO 'CREDIT' keyword
+    const ascLines = [
+      "Opening Balance 20,000.00",
+      "01-12-2026 UPI/RAHUL SHARMA 5,000.00 25,000.00",
+      "02-12-2026 UPI/SWIGGY 450.00 24,550.00",
+      "03-12-2026 IMPS/88776655/CLIENT PAY 15,000.00 39,550.00",
+    ];
+    const ascParsed = extractRowsFromPDFLines(ascLines);
+    expect(ascParsed.rows).toHaveLength(3);
+    expect(ascParsed.rows[0].Credit).toBe("5,000.00");
+    expect(ascParsed.rows[0].Debit).toBe("");
+    expect(ascParsed.rows[1].Debit).toBe("450.00");
+    expect(ascParsed.rows[1].Credit).toBe("");
+    expect(ascParsed.rows[2].Credit).toBe("15,000.00");
+    expect(ascParsed.rows[2].Debit).toBe("");
+
+    // Descending (newest-first, common in ICICI/HDFC/Kotak exports)
+    const descLines = [
+      "03-12-2026 IMPS/88776655/CLIENT PAY 15,000.00 39,550.00",
+      "02-12-2026 UPI/SWIGGY 450.00 24,550.00",
+      "01-12-2026 UPI/RAHUL SHARMA 5,000.00 25,000.00",
+      "Opening Balance 20,000.00",
+    ];
+    const descParsed = extractRowsFromPDFLines(descLines);
+    expect(descParsed.rows).toHaveLength(3);
+    expect(descParsed.rows[0].Credit).toBe("15,000.00");
+    expect(descParsed.rows[1].Debit).toBe("450.00");
+    expect(descParsed.rows[2].Credit).toBe("5,000.00");
+  });
+
+  it("handles no-space Cr/Dr suffixes, negative Withdrawal amounts, and balance-inferred single Amount CSVs", async () => {
+    const csvNoSpace = [
+      "Date,Description,Amount,Balance",
+      "01-12-2026,UPI/FRIEND,5000.00Cr,25000.00",
+      "02-12-2026,UPI/SWIGGY,450.00Dr,24550.00",
+    ].join("\n");
+
+    const parsed1 = await parseCSVText(csvNoSpace);
+    const map1 = detectBankAndMapping(parsed1.headers);
+    const res1 = mapRowsToRawTransactions(parsed1.rows, map1.mapping);
+    expect(res1.rawTransactions[0].credit).toBe(5000);
+    expect(res1.rawTransactions[0].debit).toBeUndefined();
+    expect(res1.rawTransactions[1].debit).toBe(450);
+    expect(res1.rawTransactions[1].credit).toBeUndefined();
+
+    // Single Amount column WITHOUT Cr/Dr labels -> resolved via running Balance
+    const csvBalanceOnly = [
+      "Date,Particulars,Amount,Closing Balance",
+      "01-12-2026,UPI/SWIGGY,450.00,19550.00",
+      "02-12-2026,IMPS/FRIEND TRANSFER,2500.00,22050.00",
+    ].join("\n");
+    const parsed2 = await parseCSVText(csvBalanceOnly);
+    const map2 = detectBankAndMapping(parsed2.headers);
+    const res2 = mapRowsToRawTransactions(parsed2.rows, map2.mapping);
+    expect(res2.rawTransactions[0].debit).toBe(450);
+    expect(res2.rawTransactions[1].credit).toBe(2500);
+
+    // Negative numbers inside explicit Withdrawal column
+    const csvNegDebit = [
+      "Date,Narration,Withdrawal,Deposit,Closing Balance",
+      "01-12-2026,UPI/ZOMATO,-320.00,,19680.00",
+      "02-12-2026,NEFT/BONUS,,5000.00,24680.00",
+    ].join("\n");
+    const parsed3 = await parseCSVText(csvNegDebit);
+    const map3 = detectBankAndMapping(parsed3.headers);
+    const res3 = mapRowsToRawTransactions(parsed3.rows, map3.mapping);
+    expect(res3.rawTransactions[0].debit).toBe(320);
+    expect(res3.rawTransactions[1].credit).toBe(5000);
+  });
 });
