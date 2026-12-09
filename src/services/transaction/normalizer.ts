@@ -2,6 +2,8 @@ import type { NormalizedTransaction, PaymentMode, RawTransaction, TransactionTyp
 import { rupeesToPaise } from "../../utils/currency";
 import { generateId, sha256Hex } from "../../utils/crypto";
 import { formatDateISO, parseStatementDate } from "../../utils/dates";
+import { groupingKey } from "../categorization/engine/text";
+import { buildTxInputFromNarration } from "../import/narrationParser";
 
 const PAYMENT_PREFIXES = /^(?:UPI|IMPS|NEFT|RTGS|POS|ATM|ACH|NACH|ECS|MMT|BIL|INB|MBK|CARD|PURCHASE|WDL|DEP|BY|TO)\b[\s/\-:]*/i;
 
@@ -127,8 +129,15 @@ export async function normalizeTransactionsWithDiagnostics(
     const type: TransactionType = creditPaise > 0 && debitPaise === 0 ? "credit" : "debit";
     const amount = type === "credit" ? creditPaise : debitPaise;
     const normalizedDescription = normalizeDescription(raw.description);
+    const parsedTx = buildTxInputFromNarration({
+      description: raw.description,
+      normalizedFallback: normalizedDescription,
+      amount,
+      direction: type === "credit" ? "credit" : "debit",
+    });
     const paymentMode = detectPaymentMode(raw.description);
-    const referenceNumber = extractReferenceNumber(raw.description, raw.referenceNumber);
+    const referenceNumber = parsedTx.referenceNumber ?? extractReferenceNumber(raw.description, raw.referenceNumber);
+    const payeeKey = groupingKey(parsedTx);
     const balanceAfterTransaction =
       raw.balance !== undefined ? rupeesToPaise(raw.balance) : undefined;
 
@@ -150,14 +159,19 @@ export async function normalizeTransactionsWithDiagnostics(
       rawDate: raw.date,
       description: raw.description.trim(),
       normalizedDescription,
+      payeeName: parsedTx.payeeName,
+      vpa: parsedTx.vpa,
+      note: parsedTx.note,
+      payeeKey,
+      isP2P: parsedTx.isP2P,
       amount,
-      type,
+      type: parsedTx.isP2P ? "transfer" : type,
       paymentMode,
       referenceNumber,
       balanceAfterTransaction,
       mcc: raw.mcc,
       fingerprintHash,
-      isTransfer: false,
+      isTransfer: parsedTx.isP2P,
       isDuplicate: false,
     });
   }

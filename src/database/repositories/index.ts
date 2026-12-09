@@ -7,6 +7,7 @@ import type {
   ImportBatch,
   ImportProfile,
   MerchantRule,
+  RouterThresholds,
   Transaction,
 } from "../../types";
 import { generateId } from "../../utils/crypto";
@@ -70,22 +71,26 @@ export const merchantRuleRepo = {
     merchantName: string,
     categoryId: string,
     matchType: MerchantRule["matchType"] = "contains",
-    database: ExpenseTrackerDB = db
+    database: ExpenseTrackerDB = db,
+    vpa?: string
   ): Promise<MerchantRule> {
     await ensureDatabaseSeeded(database);
+    const normalizedVpa = vpa?.trim().toLowerCase() || undefined;
     const normalizedPattern = pattern.trim().toUpperCase();
-    const existing = await database.merchantRules
-      .where("merchantPattern")
-      .equals(normalizedPattern)
-      .first();
+
+    const existing = normalizedVpa
+      ? await database.merchantRules.where("vpa").equals(normalizedVpa).first()
+      : await database.merchantRules.where("merchantPattern").equals(normalizedPattern).first();
 
     if (existing) {
       const updated: MerchantRule = {
         ...existing,
+        vpa: normalizedVpa ?? existing.vpa,
+        merchantPattern: normalizedPattern || existing.merchantPattern,
         merchantName: merchantName.trim() || existing.merchantName,
         categoryId,
-        matchType,
-        priority: 250,
+        matchType: normalizedVpa ? "exact" : matchType,
+        priority: normalizedVpa ? 300 : 250,
         source: "user_correction",
       };
       await database.merchantRules.put(updated);
@@ -94,11 +99,12 @@ export const merchantRuleRepo = {
 
     const rule: MerchantRule = {
       id: generateId(),
+      vpa: normalizedVpa,
       merchantPattern: normalizedPattern,
-      merchantName: merchantName.trim() || normalizedPattern,
+      merchantName: merchantName.trim() || normalizedPattern || normalizedVpa || "Merchant",
       categoryId,
-      matchType,
-      priority: 250,
+      matchType: normalizedVpa ? "exact" : matchType,
+      priority: normalizedVpa ? 300 : 250,
       source: "user_correction",
       createdAt: Date.now(),
     };
@@ -210,5 +216,50 @@ export const classificationLogRepo = {
 
   async listRecent(limit = 100, database: ExpenseTrackerDB = db): Promise<ClassificationLog[]> {
     return database.classificationLogs.orderBy("createdAt").reverse().limit(limit).toArray();
+  },
+};
+
+export const DEFAULT_ROUTER_THRESHOLDS: RouterThresholds = {
+  knnAutoScore: 0.85,
+  knnAutoSim: 0.82,
+  knnSuggest: 0.55,
+  llmMinProb: 0.7,
+  llmModelId: "Qwen2.5-0.5B-Instruct-q4f16_1-MLC",
+};
+
+export const settingsRepo = {
+  async getRouterThresholds(database: ExpenseTrackerDB = db): Promise<RouterThresholds> {
+    const rec = await database.settings.get("routerThresholds");
+    if (!rec || !rec.value || typeof rec.value !== "object") {
+      return { ...DEFAULT_ROUTER_THRESHOLDS };
+    }
+    return { ...DEFAULT_ROUTER_THRESHOLDS, ...(rec.value as Partial<RouterThresholds>) };
+  },
+
+  async saveRouterThresholds(
+    patch: Partial<RouterThresholds>,
+    database: ExpenseTrackerDB = db
+  ): Promise<RouterThresholds> {
+    const current = await this.getRouterThresholds(database);
+    const next = { ...current, ...patch };
+    await database.settings.put({
+      key: "routerThresholds",
+      value: next,
+      updatedAt: Date.now(),
+    });
+    return next;
+  },
+
+  async getFlag(key: string, database: ExpenseTrackerDB = db): Promise<boolean> {
+    const rec = await database.settings.get(key);
+    return Boolean(rec?.value);
+  },
+
+  async setFlag(key: string, value: boolean, database: ExpenseTrackerDB = db): Promise<void> {
+    await database.settings.put({
+      key,
+      value,
+      updatedAt: Date.now(),
+    });
   },
 };

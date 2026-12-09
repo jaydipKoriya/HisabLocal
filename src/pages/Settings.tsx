@@ -3,16 +3,35 @@ import {
   Cpu,
   Database,
   Download,
+  FlaskConical,
   HardDrive,
   KeyRound,
   Plus,
   RotateCcw,
+  Sliders,
+  Sparkles,
   Trash2,
   Upload,
 } from "lucide-react";
 import { db } from "../database/db";
-import { merchantRuleRepo } from "../database/repositories";
-import { clearLLMModelCache, initializeLLM, unloadLLM } from "../services/ai/llmEngine";
+import {
+  DEFAULT_ROUTER_THRESHOLDS,
+  merchantRuleRepo,
+  settingsRepo,
+} from "../database/repositories";
+import {
+  EMBEDDING_MODEL_ID,
+  embedTexts,
+  getEmbeddingStatus,
+  initializeEmbeddings,
+  type EmbeddingProgressEvent,
+} from "../services/ai/embeddingClient";
+import {
+  clearLLMModelCache,
+  initializeLLM,
+  SUPPORTED_LLM_MODELS,
+  unloadLLM,
+} from "../services/ai/llmEngine";
 import { WEBLLM_MODEL_CONFIG } from "../services/ai/prompts";
 import {
   createEncryptedBackup,
@@ -20,8 +39,13 @@ import {
   requestPersistentStorage,
   restoreFromBackupContent,
 } from "../services/backup/backupService";
+import {
+  calibrateThresholdsOnCSV,
+  type CalibrationResult,
+} from "../services/categorization/engine/calibrate";
+import { embedSeedMerchantsIfAvailable } from "../services/categorization/engine/learn";
 import { useAppStore } from "../stores/appStore";
-import type { Category, MerchantRule } from "../types";
+import type { Category, MerchantRule, RouterThresholds } from "../types";
 import { readFileAsText } from "../utils/fileReader";
 
 interface SettingsProps {
@@ -41,6 +65,28 @@ export function Settings({ merchantRules, categories }: SettingsProps) {
   const [newPattern, setNewPattern] = useState("");
   const [newMerchantName, setNewMerchantName] = useState("");
   const [newCategoryId, setNewCategoryId] = useState("food");
+
+  // Embeddings & kNN
+  const [embProgress, setEmbProgress] = useState<EmbeddingProgressEvent>(() => {
+    const cur = getEmbeddingStatus();
+    return {
+      status: cur.status,
+      backend: cur.backend,
+      progress: cur.status === "ready" ? 1 : 0,
+      message: `${EMBEDDING_MODEL_ID} (${cur.status})`,
+    };
+  });
+  const [embBenchMsg, setEmbBenchMsg] = useState<string | null>(null);
+
+  // Router thresholds & hidden developer calibration panel
+  const [thresholds, setThresholds] = useState<RouterThresholds>(DEFAULT_ROUTER_THRESHOLDS);
+  const [devTapCount, setDevTapCount] = useState(0);
+  const [showDevPanel, setShowDevPanel] = useState(false);
+  const [calibrationResult, setCalibrationResult] = useState<CalibrationResult | null>(null);
+
+  useEffect(() => {
+    settingsRepo.getRouterThresholds().then(setThresholds);
+  }, []);
 
   useEffect(() => {
     if (typeof navigator !== "undefined" && navigator.storage?.persisted) {
@@ -120,6 +166,54 @@ export function Settings({ merchantRules, categories }: SettingsProps) {
     setNewMerchantName("");
   }
 
+  async function handleInitAndSeedEmbeddings() {
+    setErrorMsg(null);
+    const ok = await initializeEmbeddings(setEmbProgress);
+    if (!ok) {
+      setErrorMsg("Could not initialize local embedding worker.");
+      return;
+    }
+    const added = await embedSeedMerchantsIfAvailable();
+    setStatusMsg(`Embeddings ready (${embProgress.backend.toUpperCase()}). Seeded ${added} merchant vectors into kNN index.`);
+  }
+
+  async function handleBenchmark100Strings() {
+    setErrorMsg(null);
+    setEmbBenchMsg("Embedding 100 strings...");
+    const sampleStrings = Array.from({ length: 100 }, (_, i) => `upi merchant sample ${i + 1} payment`);
+    const t0 = performance.now();
+    const vectors = await embedTexts(sampleStrings, setEmbProgress);
+    const elapsed = Math.round(performance.now() - t0);
+    if (!vectors || vectors.length !== 100) {
+      setEmbBenchMsg("Embedding benchmark failed or worker unavailable.");
+      return;
+    }
+    const st = getEmbeddingStatus();
+    setEmbBenchMsg(
+      `Embedded 100 strings (${vectors[0].length}-dim) in ${elapsed} ms using ${st.backend.toUpperCase()}.`
+    );
+  }
+
+  async function handleCalibrationCsv(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setErrorMsg(null);
+    try {
+      const text = await readFileAsText(file);
+      const res = await calibrateThresholdsOnCSV(text);
+      setCalibrationResult(res);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Calibration failed.");
+    }
+  }
+
+  async function handleSaveThresholds(override?: Partial<RouterThresholds>) {
+    const next = await settingsRepo.saveRouterThresholds(override ?? thresholds);
+    setThresholds(next);
+    setStatusMsg("Saved router thresholds to IndexedDB settings.");
+  }
+
   async function handleClearAllData() {
     await Promise.all([
       db.transactions.clear(),
@@ -137,9 +231,18 @@ export function Settings({ merchantRules, categories }: SettingsProps) {
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-2xl font-bold tracking-tight text-slate-50">Settings & Privacy</h2>
+        <h2
+          onClick={() => {
+            const next = devTapCount + 1;
+            setDevTapCount(next);
+            if (next >= 5) setShowDevPanel(true);
+          }}
+          className="cursor-pointer select-none text-2xl font-bold tracking-tight text-slate-50"
+        >
+          Settings & Privacy
+        </h2>
         <p className="text-sm text-slate-400">
-          Manage your on-device WebGPU model, deterministic merchant rules, and AES-GCM encrypted backups.
+          Manage on-device embeddings, WebGPU LLM, deterministic merchant rules, and AES-GCM encrypted backups.
         </p>
       </div>
 
@@ -154,18 +257,76 @@ export function Settings({ merchantRules, categories }: SettingsProps) {
         </div>
       )}
 
+      {/* Local Embeddings + kNN Section */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+          <div>
+            <h3 className="flex items-center gap-2 text-base font-semibold text-slate-100">
+              <Sparkles className="h-4 w-4 text-emerald-400" />
+              On-Device Embeddings ({EMBEDDING_MODEL_ID})
+            </h3>
+            <p className="mt-1 text-xs text-slate-400">
+              WebGPU (fp32) with automatic WASM (q8) fallback · Backend:{" "}
+              <strong className="uppercase text-slate-200">{embProgress.backend}</strong> · {embProgress.message}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleInitAndSeedEmbeddings}
+              disabled={embProgress.status === "loading"}
+              className="rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+            >
+              {embProgress.status === "loading"
+                ? `Loading ${Math.round(embProgress.progress * 100)}%`
+                : embProgress.status === "ready"
+                  ? "Re-seed kNN Vectors"
+                  : "Load Embedding Model"}
+            </button>
+            <button
+              onClick={handleBenchmark100Strings}
+              className="rounded-xl border border-slate-700 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800"
+            >
+              Test 100 Strings
+            </button>
+          </div>
+        </div>
+        {embProgress.status === "loading" && (
+          <div className="h-2 overflow-hidden rounded-full bg-slate-800">
+            <div
+              className="h-full bg-emerald-500 transition-all"
+              style={{ width: `${Math.round(embProgress.progress * 100)}%` }}
+            />
+          </div>
+        )}
+        {embBenchMsg && <p className="text-xs text-emerald-300">{embBenchMsg}</p>}
+      </div>
+
       {/* Local WebLLM Section */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
             <h3 className="flex items-center gap-2 text-base font-semibold text-slate-100">
               <Cpu className="h-4 w-4 text-emerald-400" />
-              On-Device WebGPU LLM ({WEBLLM_MODEL_CONFIG.modelId})
+              On-Device WebGPU LLM Fallback
             </h3>
             <p className="mt-1 text-xs text-slate-400">
               Context: {WEBLLM_MODEL_CONFIG.contextWindowSize} tokens · Temp: {WEBLLM_MODEL_CONFIG.temperature} ·
               Max output: {WEBLLM_MODEL_CONFIG.maxTokens} tokens · Status: {llmMessage}
             </p>
+            <div className="mt-2 flex items-center gap-2">
+              <label className="text-xs text-slate-400">Model:</label>
+              <select
+                value={thresholds.llmModelId}
+                onChange={(e) => handleSaveThresholds({ llmModelId: e.target.value })}
+                className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1 text-xs text-slate-200"
+              >
+                {SUPPORTED_LLM_MODELS.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {llmStatus === "ready" ? (
@@ -176,7 +337,7 @@ export function Settings({ merchantRules, categories }: SettingsProps) {
                     status: "idle",
                     progress: 0,
                     message: "Model unloaded from GPU memory.",
-                    modelId: WEBLLM_MODEL_CONFIG.modelId,
+                    modelId: thresholds.llmModelId,
                   });
                 }}
                 className="rounded-xl border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800"
@@ -189,7 +350,7 @@ export function Settings({ merchantRules, categories }: SettingsProps) {
                   <button
                     onClick={async () => {
                       await clearLLMModelCache();
-                      initializeLLM(setLLMProgress);
+                      initializeLLM(setLLMProgress, thresholds.llmModelId);
                     }}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/25"
                   >
@@ -198,7 +359,7 @@ export function Settings({ merchantRules, categories }: SettingsProps) {
                   </button>
                 )}
                 <button
-                  onClick={() => initializeLLM(setLLMProgress)}
+                  onClick={() => initializeLLM(setLLMProgress, thresholds.llmModelId)}
                   disabled={llmStatus === "downloading" || llmStatus === "checking"}
                   className="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
                 >
@@ -393,6 +554,132 @@ export function Settings({ merchantRules, categories }: SettingsProps) {
           </table>
         </div>
       </div>
+
+      {/* Discreet Toggle + Hidden Developer Calibration Screen */}
+      <div className="flex justify-end">
+        <button
+          onClick={() => setShowDevPanel((v) => !v)}
+          className="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-300"
+        >
+          <FlaskConical className="h-3.5 w-3.5" />
+          {showDevPanel ? "Hide Developer Calibration" : "Developer Calibration & Thresholds"}
+        </button>
+      </div>
+
+      {showDevPanel && (
+        <div className="space-y-4 rounded-2xl border border-purple-500/30 bg-slate-900/80 p-5">
+          <div className="flex items-center gap-2">
+            <Sliders className="h-4 w-4 text-purple-400" />
+            <h3 className="text-base font-semibold text-slate-100">
+              Developer Screen: Router Thresholds & Calibration Sweep
+            </h3>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-4">
+            {(
+              [
+                ["knnAutoScore", "kNN Auto Score"],
+                ["knnAutoSim", "kNN Min Sim"],
+                ["knnSuggest", "kNN Suggest Min"],
+                ["llmMinProb", "LLM Min Logprob"],
+              ] as Array<[keyof Omit<RouterThresholds, "llmModelId">, string]>
+            ).map(([key, label]) => (
+              <div key={key}>
+                <label className="block text-xs text-slate-400">{label}</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max="1"
+                  value={thresholds[key]}
+                  onChange={(e) =>
+                    setThresholds((prev) => ({
+                      ...prev,
+                      [key]: Number.parseFloat(e.target.value) || 0,
+                    }))
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+                />
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              onClick={() => handleSaveThresholds()}
+              className="rounded-xl bg-purple-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-purple-400"
+            >
+              Save Thresholds
+            </button>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700">
+              <Upload className="h-3.5 w-3.5" />
+              Run Calibration Sweep CSV (text, truth)
+              <input type="file" accept=".csv" onChange={handleCalibrationCsv} className="hidden" />
+            </label>
+          </div>
+
+          {calibrationResult && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-slate-300">
+                  Evaluated <strong>{calibrationResult.totalRows}</strong> held-out labeled rows.{" "}
+                  {calibrationResult.recommendedThreshold !== null ? (
+                    <span className="text-emerald-400">
+                      Lowest threshold ≥97% precision:{" "}
+                      <strong>{calibrationResult.recommendedThreshold.toFixed(2)}</strong>
+                    </span>
+                  ) : (
+                    <span className="text-amber-300">No threshold reached 97% precision yet.</span>
+                  )}
+                </span>
+                {calibrationResult.recommendedThreshold !== null && (
+                  <button
+                    onClick={() =>
+                      handleSaveThresholds({ knnAutoScore: calibrationResult.recommendedThreshold! })
+                    }
+                    className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+                  >
+                    Apply {calibrationResult.recommendedThreshold.toFixed(2)}
+                  </button>
+                )}
+              </div>
+
+              <div className="overflow-x-auto rounded-xl border border-slate-800">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-950 text-slate-400">
+                    <tr>
+                      <th className="px-3 py-2">Threshold</th>
+                      <th className="px-3 py-2">Auto-Accepted</th>
+                      <th className="px-3 py-2">Coverage</th>
+                      <th className="px-3 py-2">Precision</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70">
+                    {calibrationResult.points.map((pt) => (
+                      <tr key={pt.threshold}>
+                        <td className="px-3 py-2 font-mono text-slate-200">{pt.threshold.toFixed(2)}</td>
+                        <td className="px-3 py-2 text-slate-300">
+                          {pt.autoAccepted} / {pt.total}
+                        </td>
+                        <td className="px-3 py-2 text-slate-300">
+                          {(pt.coverage * 100).toFixed(1)}%
+                        </td>
+                        <td
+                          className={`px-3 py-2 font-semibold ${
+                            pt.precision >= 0.97 ? "text-emerald-400" : "text-slate-300"
+                          }`}
+                        >
+                          {pt.autoAccepted > 0 ? `${(pt.precision * 100).toFixed(1)}%` : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

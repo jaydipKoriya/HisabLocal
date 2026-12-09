@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AlertCircle, Bot, Cpu, RotateCcw, Send, Sparkles } from "lucide-react";
+import { settingsRepo } from "../database/repositories";
 import { answerFinancialQuestion } from "../services/ai/assistantQueryEngine";
 import { clearLLMModelCache, initializeLLM } from "../services/ai/llmEngine";
 import { WEBLLM_MODEL_CONFIG } from "../services/ai/prompts";
@@ -87,7 +88,8 @@ export function Assistant({ transactions, categories }: AssistantProps) {
               <button
                 onClick={async () => {
                   await clearLLMModelCache();
-                  initializeLLM(setLLMProgress);
+                  const t = await settingsRepo.getRouterThresholds();
+                  initializeLLM(setLLMProgress, t.llmModelId);
                 }}
                 className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/25"
               >
@@ -97,7 +99,10 @@ export function Assistant({ transactions, categories }: AssistantProps) {
             )}
             {llmStatus !== "ready" && (
               <button
-                onClick={() => initializeLLM(setLLMProgress)}
+                onClick={async () => {
+                  const t = await settingsRepo.getRouterThresholds();
+                  initializeLLM(setLLMProgress, t.llmModelId);
+                }}
                 disabled={llmStatus === "downloading" || llmStatus === "checking"}
                 className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
               >

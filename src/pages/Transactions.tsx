@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
-import { CheckCircle2, Filter, Search, Sparkles, Tag, X } from "lucide-react";
+import { CheckCircle2, Filter, Layers, List, Search, Sparkles, Tag, X } from "lucide-react";
 import { EmptyState } from "../components/common/EmptyState";
+import { GroupedReviewQueue } from "../components/transactions/GroupedReviewQueue";
+import { TopPayeesOnboarding } from "../components/transactions/TopPayeesOnboarding";
 import { learnFromUserCorrection } from "../services/categorization/categoryEngine";
 import type { BankAccount, Category, Transaction } from "../types";
 import { formatINR } from "../utils/currency";
@@ -13,6 +15,16 @@ interface TransactionsProps {
 }
 
 export function Transactions({ transactions, accounts, categories }: TransactionsProps) {
+  const reviewCount = useMemo(
+    () =>
+      transactions.filter(
+        (t) => !t.isDuplicate && (t.needsReview || (t.isP2P && t.classificationSource !== "manual"))
+      ).length,
+    [transactions]
+  );
+
+  const [tab, setTab] = useState<"review" | "all">(reviewCount > 0 ? "review" : "all");
+  const [showTop30, setShowTop30] = useState(false);
   const [search, setSearch] = useState("");
   const [accountFilter, setAccountFilter] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
@@ -71,11 +83,47 @@ export function Transactions({ transactions, accounts, categories }: Transaction
 
   return (
     <div className="space-y-5">
-      <div>
-        <h2 className="text-2xl font-bold tracking-tight text-slate-50">Transactions</h2>
-        <p className="text-sm text-slate-400">
-          Search, inspect, and correct categories — corrections automatically teach the deterministic rules engine.
-        </p>
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+        <div>
+          <h2 className="text-2xl font-bold tracking-tight text-slate-50">Transactions</h2>
+          <p className="text-sm text-slate-400">
+            Grouped review by payee and transaction ledger — every correction updates VPA rules & kNN examples.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setTab("review")}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+              tab === "review"
+                ? "bg-emerald-500 text-slate-950"
+                : "border border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800"
+            }`}
+          >
+            <Layers className="h-3.5 w-3.5" />
+            Review Queue {reviewCount > 0 ? `(${reviewCount})` : ""}
+          </button>
+          <button
+            onClick={() => setTab("all")}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+              tab === "all"
+                ? "bg-emerald-500 text-slate-950"
+                : "border border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800"
+            }`}
+          >
+            <List className="h-3.5 w-3.5" />
+            All Transactions
+          </button>
+          {transactions.length > 0 && (
+            <button
+              onClick={() => setShowTop30(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-purple-500/40 bg-purple-500/15 px-3 py-2 text-xs font-semibold text-purple-200 hover:bg-purple-500/25"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Top 30 Payees
+            </button>
+          )}
+        </div>
       </div>
 
       {feedbackBanner && (
@@ -84,6 +132,11 @@ export function Transactions({ transactions, accounts, categories }: Transaction
           <span>{feedbackBanner}</span>
         </div>
       )}
+
+      {tab === "review" ? (
+        <GroupedReviewQueue transactions={transactions} categories={categories} />
+      ) : (
+        <>
 
       {/* Filter Bar */}
       <div className="grid gap-3 rounded-2xl border border-slate-800/80 bg-slate-900/70 p-4 sm:grid-cols-4">
@@ -230,6 +283,17 @@ export function Transactions({ transactions, accounts, categories }: Transaction
             </table>
           </div>
         </div>
+      )}
+        </>
+      )}
+
+      {/* Top 30 Payees Onboarding Modal */}
+      {showTop30 && (
+        <TopPayeesOnboarding
+          transactions={transactions}
+          categories={categories}
+          onClose={() => setShowTop30(false)}
+        />
       )}
 
       {/* Correction & Rule Learning Modal */}

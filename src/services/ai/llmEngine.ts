@@ -24,7 +24,14 @@ interface MLCEngineLike {
         messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
         temperature?: number;
         max_tokens?: number;
-      }) => Promise<{ choices: Array<{ message: { content?: string | null } }> }>;
+        logprobs?: boolean;
+        response_format?: { type: string; schema?: string };
+      }) => Promise<{
+        choices: Array<{
+          message: { content?: string | null };
+          logprobs?: { content?: Array<{ logprob?: number }> } | null;
+        }>;
+      }>;
     };
   };
   unload?: () => Promise<void>;
@@ -99,14 +106,24 @@ export function getActiveModelId(): string {
   return activeModelId;
 }
 
+export function getActiveEngineForFallback(): MLCEngineLike | null {
+  return engineInstance;
+}
+
+export const SUPPORTED_LLM_MODELS = [
+  { id: "Qwen2.5-0.5B-Instruct-q4f16_1-MLC", label: "Qwen2.5-0.5B Instruct (Default · Low RAM)" },
+  { id: "Qwen2.5-1.5B-Instruct-q4f16_1-MLC", label: "Qwen2.5-1.5B Instruct (Higher Accuracy)" },
+] as const;
+
 function isRetryableNetworkError(msg: string): boolean {
   return /failed to fetch|networkerror|network error|load failed|timeout|aborted|5\d\d/i.test(msg);
 }
 
 export async function initializeLLM(
-  onProgress?: (info: LLMProgressInfo) => void
+  onProgress?: (info: LLMProgressInfo) => void,
+  preferredModelId?: string
 ): Promise<boolean> {
-  if (engineInstance && currentStatus === "ready") {
+  if (engineInstance && currentStatus === "ready" && (!preferredModelId || preferredModelId === activeModelId)) {
     onProgress?.({
       status: "ready",
       progress: 1,
@@ -114,6 +131,10 @@ export async function initializeLLM(
       modelId: activeModelId,
     });
     return true;
+  }
+
+  if (engineInstance && preferredModelId && preferredModelId !== activeModelId) {
+    await unloadLLM();
   }
 
   if (initInFlight) {
@@ -168,7 +189,10 @@ export async function initializeLLM(
     }
 
     // Automatically select f32 quantization if device WebGPU adapter lacks shader-f16
-    activeModelId = gpuCheck.hasF16 ? WEBLLM_MODEL_CONFIG.modelId : FALLBACK_F32_MODEL_ID;
+    const requestedModel = preferredModelId || WEBLLM_MODEL_CONFIG.modelId;
+    activeModelId = gpuCheck.hasF16
+      ? requestedModel
+      : requestedModel.replace("-q4f16_1-", "-q4f32_1-");
     emit({
       status: "downloading",
       progress: 0.01,

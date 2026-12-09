@@ -33,7 +33,7 @@ export interface ImportBatch {
 
 export type TransactionType = "debit" | "credit" | "transfer" | "refund";
 export type PaymentMode = "UPI" | "IMPS" | "NEFT" | "RTGS" | "CARD" | "ATM" | "CASH" | "OTHER";
-export type ClassificationSource = "rule" | "llm" | "mcc" | "manual" | "unknown";
+export type ClassificationSource = "rule" | "knn" | "llm" | "mcc" | "manual" | "unknown";
 
 /**
  * Core Transaction entity.
@@ -46,6 +46,11 @@ export interface Transaction {
   transactionDate: number;
   description: string;
   merchantName?: string;
+  payeeName?: string;
+  vpa?: string;
+  note?: string;
+  payeeKey?: string;
+  isP2P?: boolean;
   /** Integer paise (e.g., ₹450 = 45000) */
   amount: number;
   type: TransactionType;
@@ -58,6 +63,7 @@ export interface Transaction {
   isDuplicate: boolean;
   classificationSource?: ClassificationSource;
   confidence?: number;
+  suggestion?: string;
   needsReview?: boolean;
   fingerprintHash?: string;
   mcc?: string;
@@ -71,6 +77,7 @@ export interface Category {
   id: string;
   name: string;
   type: "expense" | "income";
+  hint?: string;
   parentId?: string;
   icon?: string;
   isDefault: boolean;
@@ -81,6 +88,7 @@ export type MerchantRuleSource = "default" | "user_correction";
 
 export interface MerchantRule {
   id: string;
+  vpa?: string;
   merchantPattern: string;
   merchantName: string;
   categoryId: string;
@@ -104,12 +112,36 @@ export interface Budget {
 export interface ClassificationLog {
   id: string;
   transactionId: string;
-  method: "rule" | "llm" | "mcc" | "manual";
+  method: "rule" | "knn" | "llm" | "mcc" | "manual";
   predictedCategoryId?: string;
   finalCategoryId?: string;
   confidence?: number;
   wasCorrected: boolean;
   createdAt: number;
+}
+
+export interface LabeledExample {
+  id?: number;
+  textKey: string;
+  vpa?: string;
+  categoryId: string;
+  embedding: Float32Array;
+  source: "seed" | "rule" | "user_correction";
+  updatedAt: number;
+}
+
+export interface RouterThresholds {
+  knnAutoScore: number;
+  knnAutoSim: number;
+  knnSuggest: number;
+  llmMinProb: number;
+  llmModelId: string;
+}
+
+export interface SettingRecord {
+  key: string;
+  value: unknown;
+  updatedAt: number;
 }
 
 export interface ColumnMapping {
@@ -155,6 +187,11 @@ export interface NormalizedTransaction {
   description: string;
   normalizedDescription: string;
   merchantName?: string;
+  payeeName?: string;
+  vpa?: string;
+  note?: string;
+  payeeKey?: string;
+  isP2P?: boolean;
   /** Integer paise */
   amount: number;
   type: TransactionType;
@@ -176,6 +213,7 @@ export interface ClassifiedTransaction extends NormalizedTransaction {
   categoryId: string;
   classificationSource: ClassificationSource;
   confidence: number;
+  suggestion?: string;
   needsReview: boolean;
   ruleId?: string;
   llmReason?: string;

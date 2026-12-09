@@ -6,9 +6,21 @@ import type {
   ClassificationLog,
   ImportBatch,
   ImportProfile,
+  LabeledExample,
   MerchantRule,
+  SettingRecord,
   Transaction,
 } from "../../types";
+
+export interface SerializedLabeledExample {
+  id?: number;
+  textKey: string;
+  vpa?: string;
+  categoryId: string;
+  embedding: number[];
+  source: LabeledExample["source"];
+  updatedAt: number;
+}
 
 export interface BackupPayload {
   version: 1;
@@ -22,6 +34,8 @@ export interface BackupPayload {
     budgets: Budget[];
     classificationLogs: ClassificationLog[];
     importProfiles: ImportProfile[];
+    labeledExamples?: SerializedLabeledExample[];
+    settings?: SettingRecord[];
   };
 }
 
@@ -87,6 +101,8 @@ export async function exportDatabasePayload(database: ExpenseTrackerDB = db): Pr
     budgets,
     classificationLogs,
     importProfiles,
+    labeledExamplesRaw,
+    settings,
   ] = await Promise.all([
     database.bankAccounts.toArray(),
     database.importBatches.toArray(),
@@ -96,7 +112,19 @@ export async function exportDatabasePayload(database: ExpenseTrackerDB = db): Pr
     database.budgets.toArray(),
     database.classificationLogs.toArray(),
     database.importProfiles.toArray(),
+    database.labeledExamples.toArray(),
+    database.settings.toArray(),
   ]);
+
+  const labeledExamples: SerializedLabeledExample[] = labeledExamplesRaw.map((ex) => ({
+    id: ex.id,
+    textKey: ex.textKey,
+    vpa: ex.vpa,
+    categoryId: ex.categoryId,
+    embedding: Array.from(ex.embedding),
+    source: ex.source,
+    updatedAt: ex.updatedAt,
+  }));
 
   return {
     version: 1,
@@ -110,6 +138,8 @@ export async function exportDatabasePayload(database: ExpenseTrackerDB = db): Pr
       budgets,
       classificationLogs,
       importProfiles,
+      labeledExamples,
+      settings,
     },
   };
 }
@@ -191,6 +221,8 @@ export async function restoreFromBackupContent(
       database.budgets,
       database.classificationLogs,
       database.importProfiles,
+      database.labeledExamples,
+      database.settings,
     ],
     async () => {
       await Promise.all([
@@ -202,7 +234,19 @@ export async function restoreFromBackupContent(
         database.budgets.clear(),
         database.classificationLogs.clear(),
         database.importProfiles.clear(),
+        database.labeledExamples.clear(),
+        database.settings.clear(),
       ]);
+
+      const restoredExamples: LabeledExample[] = (payload.data.labeledExamples ?? []).map((ex) => ({
+        id: ex.id,
+        textKey: ex.textKey,
+        vpa: ex.vpa,
+        categoryId: ex.categoryId,
+        embedding: new Float32Array(ex.embedding),
+        source: ex.source,
+        updatedAt: ex.updatedAt,
+      }));
 
       await Promise.all([
         database.bankAccounts.bulkPut(payload.data.bankAccounts ?? []),
@@ -213,6 +257,8 @@ export async function restoreFromBackupContent(
         database.budgets.bulkPut(payload.data.budgets ?? []),
         database.classificationLogs.bulkPut(payload.data.classificationLogs ?? []),
         database.importProfiles.bulkPut(payload.data.importProfiles ?? []),
+        database.labeledExamples.bulkPut(restoredExamples),
+        database.settings.bulkPut(payload.data.settings ?? []),
       ]);
     }
   );

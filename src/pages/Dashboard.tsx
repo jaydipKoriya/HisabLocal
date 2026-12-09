@@ -27,16 +27,17 @@ import {
   computeTopMerchants,
 } from "../services/analytics/spendingAnalytics";
 import { useAppStore } from "../stores/appStore";
-import type { Category, Transaction } from "../types";
+import type { Category, ClassificationLog, Transaction } from "../types";
 import { formatINR, paiseToRupees } from "../utils/currency";
 import { formatMonthLabel, getMonthKey } from "../utils/dates";
 
 interface DashboardProps {
   transactions: Transaction[];
   categories: Category[];
+  classificationLogs?: ClassificationLog[];
 }
 
-export function Dashboard({ transactions, categories }: DashboardProps) {
+export function Dashboard({ transactions, categories, classificationLogs = [] }: DashboardProps) {
   const { selectedMonth, setSelectedMonth, setActivePage } = useAppStore();
 
   const availableMonths = Array.from(
@@ -54,6 +55,28 @@ export function Dashboard({ transactions, categories }: DashboardProps) {
   }));
 
   const reviewCount = transactions.filter((t) => !t.isDuplicate && t.needsReview).length;
+
+  const nonDup = transactions.filter((t) => !t.isDuplicate && !t.isTransfer);
+  const autoCount = nonDup.filter((t) => !t.needsReview && t.classificationSource !== "unknown").length;
+  const autoSpendPaise = nonDup
+    .filter((t) => !t.needsReview && t.classificationSource !== "unknown")
+    .reduce((s, t) => s + t.amount, 0);
+  const totalNonTransferSpend = nonDup.reduce((s, t) => s + t.amount, 0);
+
+  const autoRateCount = nonDup.length > 0 ? Math.round((autoCount / nonDup.length) * 100) : 0;
+  const autoRateSpend =
+    totalNonTransferSpend > 0 ? Math.round((autoSpendPaise / totalNonTransferSpend) * 100) : 0;
+
+  const correctionBySource = (["rule", "knn", "llm", "mcc"] as const).map((method) => {
+    const logs = classificationLogs.filter((l) => l.method === method);
+    const corrected = logs.filter((l) => l.wasCorrected).length;
+    return {
+      method,
+      total: logs.length,
+      corrected,
+      rate: logs.length > 0 ? Math.round((corrected / logs.length) * 100) : 0,
+    };
+  });
 
   return (
     <div className="space-y-6">
@@ -271,6 +294,51 @@ export function Dashboard({ transactions, categories }: DashboardProps) {
                     </div>
                   </div>
                 ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Categorization Metrics */}
+          <div className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-5">
+            <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-100">On-Device Categorization Metrics</h3>
+                <p className="text-xs text-slate-400">
+                  Layered pipeline performance (Rules → Bank Codes → MCC → Keywords → kNN → LLM)
+                </p>
+              </div>
+              {reviewCount > 0 && (
+                <button
+                  onClick={() => setActivePage("transactions")}
+                  className="self-start rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-xs font-medium text-amber-300 hover:bg-amber-500/20"
+                >
+                  Open Review Queue ({reviewCount})
+                </button>
+              )}
+            </div>
+
+            <div className="mt-4 grid gap-3 sm:grid-cols-3">
+              <div className="rounded-xl bg-slate-950/60 p-3.5">
+                <p className="text-[11px] uppercase tracking-wider text-slate-400">Auto-Categorized (Count)</p>
+                <p className="mt-1 text-xl font-bold text-emerald-400">{autoRateCount}%</p>
+                <p className="text-xs text-slate-400">
+                  {autoCount} of {nonDup.length} non-transfer rows
+                </p>
+              </div>
+              <div className="rounded-xl bg-slate-950/60 p-3.5">
+                <p className="text-[11px] uppercase tracking-wider text-slate-400">Auto-Categorized (Spend)</p>
+                <p className="mt-1 text-xl font-bold text-emerald-400">{autoRateSpend}%</p>
+                <p className="text-xs text-slate-400">{formatINR(autoSpendPaise, true)} covered</p>
+              </div>
+              <div className="rounded-xl bg-slate-950/60 p-3.5">
+                <p className="text-[11px] uppercase tracking-wider text-slate-400">Correction Rate by Source</p>
+                <div className="mt-1.5 flex flex-wrap gap-2 text-xs">
+                  {correctionBySource.map((s) => (
+                    <span key={s.method} className="rounded-md bg-slate-900 px-2 py-1 text-slate-300">
+                      <strong className="uppercase">{s.method}</strong>: {s.total > 0 ? `${s.rate}% (${s.corrected}/${s.total})` : "—"}
+                    </span>
+                  ))}
+                </div>
               </div>
             </div>
           </div>

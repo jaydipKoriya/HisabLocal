@@ -184,8 +184,10 @@ export class LocalExpenseEngine implements ExpenseEngine {
     });
     logs.push(`Final classified transactions in preview: ${classified.length}.`);
 
-    // Emit structural diagnostics to console for debugging
-    console.info("[LedgerLocal Import Diagnostics]\n" + logs.join("\n"));
+    // Emit aggregate counts only to console (never log raw transaction text)
+    console.info(
+      `[LedgerLocal Import] rows=${params.rows.length}, mapped=${rawTransactions.length}, normalized=${normalized.length}, duplicates=${dupResult.duplicateCount}, auto=${classified.filter((t) => !t.needsReview).length}, review=${classified.filter((t) => t.needsReview).length}`
+    );
 
     return this.summarizePreview({
       accountId: params.accountId,
@@ -323,6 +325,11 @@ export class LocalExpenseEngine implements ExpenseEngine {
         transactionDate: tx.transactionDate,
         description: tx.description,
         merchantName: tx.merchantName,
+        payeeName: tx.payeeName,
+        vpa: tx.vpa,
+        note: tx.note,
+        payeeKey: tx.payeeKey,
+        isP2P: tx.isP2P,
         amount: tx.amount,
         type: tx.type,
         categoryId: tx.categoryId,
@@ -333,6 +340,7 @@ export class LocalExpenseEngine implements ExpenseEngine {
         isDuplicate: false,
         classificationSource: tx.classificationSource,
         confidence: tx.confidence,
+        suggestion: tx.suggestion,
         needsReview: tx.needsReview,
         fingerprintHash: tx.fingerprintHash,
         mcc: tx.mcc,

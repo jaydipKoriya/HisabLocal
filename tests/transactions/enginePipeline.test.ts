@@ -140,7 +140,7 @@ describe("LocalExpenseEngine End-to-End Scenarios", () => {
 
     const csv = [
       "Date,Narration,Withdrawal,Deposit,Closing Balance",
-      "10-11-2026,UPI/P2M/458714/RAJESH MEDICAL STORE,850.00,,25000.00",
+      "10-11-2026,UPI/P2M/458714/SHARMA GENERAL TRADERS,850.00,,25000.00",
     ].join("\n");
 
     const preview1 = await engine.importStatement(makeCsvFile(csv, "med1.csv"), hdfc.id);
@@ -151,9 +151,9 @@ describe("LocalExpenseEngine End-to-End Scenarios", () => {
     const [savedTx] = await testDb.transactions.toArray();
     await learnFromUserCorrection({
       transaction: savedTx,
-      newCategoryId: "healthcare",
-      merchantName: "Rajesh Medical Store",
-      merchantPattern: "RAJESH MEDICAL STORE",
+      newCategoryId: "groceries",
+      merchantName: "Sharma General Traders",
+      merchantPattern: "SHARMA GENERAL TRADERS",
       reclassifyMatching: true,
       database: testDb,
     });
@@ -161,11 +161,11 @@ describe("LocalExpenseEngine End-to-End Scenarios", () => {
     // Future import of the same merchant now matches deterministically without LLM!
     const csvFuture = [
       "Date,Narration,Withdrawal,Deposit,Closing Balance",
-      "18-11-2026,UPI/P2M/998877/RAJESH MEDICAL STORE,420.00,,24580.00",
+      "18-11-2026,UPI/P2M/998877/SHARMA GENERAL TRADERS,420.00,,24580.00",
     ].join("\n");
     const preview2 = await engine.importStatement(makeCsvFile(csvFuture, "med2.csv"), hdfc.id);
     expect(preview2.transactions[0].classificationSource).toBe("rule");
-    expect(preview2.transactions[0].categoryId).toBe("healthcare");
+    expect(preview2.transactions[0].categoryId).toBe("groceries");
     expect(preview2.transactions[0].needsReview).toBe(false);
   });
 });

@@ -12,15 +12,21 @@ import { useAppStore } from "../stores/appStore";
 
 export function App() {
   const { activePage } = useAppStore();
-  const { accounts, transactions, categories, merchantRules, importBatches, budgets } =
+  const { accounts, transactions, categories, merchantRules, importBatches, budgets, classificationLogs } =
     useTrackerData();
 
-  const reviewCount = transactions.filter((t) => !t.isDuplicate && t.needsReview).length;
+  const reviewCount = transactions.filter(
+    (t) => !t.isDuplicate && (t.needsReview || (t.isP2P && t.classificationSource !== "manual"))
+  ).length;
 
   return (
     <NavigationShell reviewCount={reviewCount}>
       {activePage === "dashboard" && (
-        <Dashboard transactions={transactions} categories={categories} />
+        <Dashboard
+          transactions={transactions}
+          categories={categories}
+          classificationLogs={classificationLogs}
+        />
       )}
       {activePage === "transactions" && (
         <Transactions
@@ -34,6 +40,7 @@ export function App() {
           accounts={accounts}
           categories={categories}
           importBatches={importBatches}
+          transactions={transactions}
         />
       )}
       {activePage === "analytics" && (

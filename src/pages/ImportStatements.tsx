@@ -11,7 +11,8 @@ import {
   Terminal,
   Upload,
 } from "lucide-react";
-import { accountRepo, importProfileRepo } from "../database/repositories";
+import { accountRepo, importProfileRepo, settingsRepo } from "../database/repositories";
+import { TopPayeesOnboarding } from "../components/transactions/TopPayeesOnboarding";
 import { buildHeadersSignature } from "../services/import/columnMapper";
 import { expenseEngine } from "../services/expenseEngine";
 import { useAppStore } from "../stores/appStore";
@@ -21,6 +22,7 @@ import type {
   ColumnMapping,
   ImportBatch,
   ImportPreview,
+  Transaction,
   TransactionType,
 } from "../types";
 import { formatINR } from "../utils/currency";
@@ -36,9 +38,10 @@ interface ImportStatementsProps {
   accounts: BankAccount[];
   categories: Category[];
   importBatches: ImportBatch[];
+  transactions: Transaction[];
 }
 
-export function ImportStatements({ accounts, categories, importBatches }: ImportStatementsProps) {
+export function ImportStatements({ accounts, categories, importBatches, transactions }: ImportStatementsProps) {
   const { useLLMForImports, setUseLLMForImports, llmStatus, setActivePage } = useAppStore();
 
   const [selectedAccountId, setSelectedAccountId] = useState<string>(accounts[0]?.id ?? "");
@@ -52,6 +55,7 @@ export function ImportStatements({ accounts, categories, importBatches }: Import
   const [diagnosticLogs, setDiagnosticLogs] = useState<string[]>([]);
   const [showLogs, setShowLogs] = useState(false);
   const [copiedLogs, setCopiedLogs] = useState(false);
+  const [showTop30Onboarding, setShowTop30Onboarding] = useState(false);
 
   // Quick add account inline if none exist
   const [newBankName, setNewBankName] = useState("HDFC Bank");
@@ -229,6 +233,11 @@ export function ImportStatements({ accounts, categories, importBatches }: Import
       setCommitSuccess(
         `Imported ${res.importedCount} transactions (${res.duplicateSkippedCount} duplicates skipped, ${res.transferCount} transfers & ${res.refundCount} refunds detected).`
       );
+      const onboardingDone = await settingsRepo.getFlag("top30OnboardingDone");
+      if (!onboardingDone && res.importedCount > 0) {
+        await settingsRepo.setFlag("top30OnboardingDone", true);
+        setShowTop30Onboarding(true);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to save transactions.");
     } finally {
@@ -473,30 +482,52 @@ export function ImportStatements({ accounts, categories, importBatches }: Import
           )}
 
           {/* Summary Badges */}
-          <div className="grid gap-3 sm:grid-cols-5">
-            <div className="rounded-xl bg-slate-950/70 p-3">
-              <p className="text-[11px] text-slate-400">New Debits</p>
-              <p className="text-base font-semibold text-rose-400">{formatINR(preview.totalDebitPaise)}</p>
-            </div>
-            <div className="rounded-xl bg-slate-950/70 p-3">
-              <p className="text-[11px] text-slate-400">New Credits</p>
-              <p className="text-base font-semibold text-emerald-400">{formatINR(preview.totalCreditPaise)}</p>
-            </div>
-            <div className="rounded-xl bg-slate-950/70 p-3">
-              <p className="text-[11px] text-slate-400">Duplicates Skipped</p>
-              <p className="text-base font-semibold text-amber-400">{preview.duplicateCount}</p>
-            </div>
-            <div className="rounded-xl bg-slate-950/70 p-3">
-              <p className="text-[11px] text-slate-400">Transfers / Refunds</p>
-              <p className="text-base font-semibold text-sky-400">
-                {preview.transferCount} / {preview.refundCount}
-              </p>
-            </div>
-            <div className="rounded-xl bg-slate-950/70 p-3">
-              <p className="text-[11px] text-slate-400">Unknown / Review</p>
-              <p className="text-base font-semibold text-slate-200">{preview.unknownCount}</p>
-            </div>
-          </div>
+          {(() => {
+            const activePreviewTxs = preview.transactions.filter((t) => !(t.isDuplicate && !t.forceKeep));
+            const autoPayees = new Set<string>();
+            const reviewPayees = new Set<string>();
+            for (const tx of activePreviewTxs) {
+              const k = tx.payeeKey || (tx.payeeName ?? tx.normalizedDescription).toLowerCase();
+              if (tx.needsReview) reviewPayees.add(k);
+              else autoPayees.add(k);
+            }
+            const autoRows = activePreviewTxs.filter((t) => !t.needsReview).length;
+            const reviewRows = activePreviewTxs.filter((t) => t.needsReview).length;
+            return (
+              <div className="grid gap-3 sm:grid-cols-6">
+                <div className="rounded-xl bg-slate-950/70 p-3">
+                  <p className="text-[11px] text-slate-400">New Debits</p>
+                  <p className="text-base font-semibold text-rose-400">{formatINR(preview.totalDebitPaise)}</p>
+                </div>
+                <div className="rounded-xl bg-slate-950/70 p-3">
+                  <p className="text-[11px] text-slate-400">New Credits</p>
+                  <p className="text-base font-semibold text-emerald-400">{formatINR(preview.totalCreditPaise)}</p>
+                </div>
+                <div className="rounded-xl bg-slate-950/70 p-3">
+                  <p className="text-[11px] text-slate-400">Auto-Categorized</p>
+                  <p className="text-base font-semibold text-emerald-300">
+                    {autoRows} rows ({autoPayees.size} payees)
+                  </p>
+                </div>
+                <div className="rounded-xl bg-slate-950/70 p-3">
+                  <p className="text-[11px] text-slate-400">Needs Review</p>
+                  <p className="text-base font-semibold text-amber-300">
+                    {reviewRows} rows ({reviewPayees.size} payees)
+                  </p>
+                </div>
+                <div className="rounded-xl bg-slate-950/70 p-3">
+                  <p className="text-[11px] text-slate-400">Duplicates Skipped</p>
+                  <p className="text-base font-semibold text-slate-300">{preview.duplicateCount}</p>
+                </div>
+                <div className="rounded-xl bg-slate-950/70 p-3">
+                  <p className="text-[11px] text-slate-400">Transfers / Refunds</p>
+                  <p className="text-base font-semibold text-sky-400">
+                    {preview.transferCount} / {preview.refundCount}
+                  </p>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Preview Rows Table */}
           <div className="max-h-96 overflow-auto rounded-xl border border-slate-800">
@@ -639,6 +670,14 @@ export function ImportStatements({ accounts, categories, importBatches }: Import
             ))}
           </div>
         </div>
+      )}
+      {/* Top 30 Payees Onboarding Modal after first import */}
+      {showTop30Onboarding && transactions.length > 0 && (
+        <TopPayeesOnboarding
+          transactions={transactions}
+          categories={categories}
+          onClose={() => setShowTop30Onboarding(false)}
+        />
       )}
     </div>
   );
