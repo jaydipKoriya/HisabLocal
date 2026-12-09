@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+
+# Build & PWA outputs
+dist/
+dev-dist/
+*.local
+
+# TypeScript & test caches
+*.tsbuildinfo
+coverage/
+.vitest/
+
+# Logs & OS files
+logs/
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+
+# Editor directories
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Encrypted local backups (keep out of git)
+*.enc.json
