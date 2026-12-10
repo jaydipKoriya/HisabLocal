@@ -1,18 +1,21 @@
-import { useState, type ChangeEvent } from "react";
+import { useState, type ChangeEvent, type DragEvent } from "react";
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   FileSpreadsheet,
   FileText,
   Plus,
   Save,
+  SlidersHorizontal,
   Sparkles,
   Terminal,
   Upload,
 } from "lucide-react";
-import { accountRepo, importProfileRepo, settingsRepo } from "../database/repositories";
-import { TopPayeesOnboarding } from "../components/transactions/TopPayeesOnboarding";
+import { CategoryBadge } from "../components/common/CategoryBadge";
+import { accountRepo, importProfileRepo } from "../database/repositories";
 import { buildHeadersSignature } from "../services/import/columnMapper";
 import { expenseEngine } from "../services/expenseEngine";
 import { useAppStore } from "../stores/appStore";
@@ -41,21 +44,31 @@ interface ImportStatementsProps {
   transactions: Transaction[];
 }
 
-export function ImportStatements({ accounts, categories, importBatches, transactions }: ImportStatementsProps) {
+export function ImportStatements({
+  accounts,
+  categories,
+  importBatches,
+}: ImportStatementsProps) {
   const { useLLMForImports, setUseLLMForImports, llmStatus, setActivePage } = useAppStore();
 
   const [selectedAccountId, setSelectedAccountId] = useState<string>(accounts[0]?.id ?? "");
   const [enableOCR, setEnableOCR] = useState(false);
+  const [showImportOptions, setShowImportOptions] = useState(false);
+  const [showColumnMapping, setShowColumnMapping] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+
   const [isProcessing, setIsProcessing] = useState(false);
   const [progressMsg, setProgressMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
-  const [commitSuccess, setCommitSuccess] = useState<string | null>(null);
+  const [commitResultInfo, setCommitResultInfo] = useState<{
+    message: string;
+    reviewCount: number;
+  } | null>(null);
   const [profileSavedMsg, setProfileSavedMsg] = useState<string | null>(null);
   const [diagnosticLogs, setDiagnosticLogs] = useState<string[]>([]);
   const [showLogs, setShowLogs] = useState(false);
   const [copiedLogs, setCopiedLogs] = useState(false);
-  const [showTop30Onboarding, setShowTop30Onboarding] = useState(false);
 
   // Quick add account inline if none exist
   const [newBankName, setNewBankName] = useState("HDFC Bank");
@@ -78,12 +91,12 @@ export function ImportStatements({ accounts, categories, importBatches, transact
   async function runImportPipeline(file: File, overrideAccountId?: string) {
     const targetAccId = overrideAccountId || activeAccountId;
     if (!targetAccId) {
-      setErrorMsg("Please create or select a bank account before importing.");
+      setErrorMsg("Please create or select a bank account first.");
       return;
     }
 
     setErrorMsg(null);
-    setCommitSuccess(null);
+    setCommitResultInfo(null);
     setProfileSavedMsg(null);
     setDiagnosticLogs([`Starting import for "${file.name}" (${Math.round(file.size / 1024)} KB)...`]);
     setIsProcessing(true);
@@ -99,7 +112,11 @@ export function ImportStatements({ accounts, categories, importBatches, transact
       const logs = result.logs ?? [];
       setDiagnosticLogs(logs);
       if (result.transactions.length === 0) {
+        setShowColumnMapping(true);
         setShowLogs(true);
+      } else {
+        setShowColumnMapping(false);
+        setShowLogs(false);
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed to parse statement.";
@@ -119,6 +136,16 @@ export function ImportStatements({ accounts, categories, importBatches, transact
       runImportPipeline(file);
     }
     e.target.value = "";
+  }
+
+  function handleDrop(e: DragEvent<HTMLLabelElement>) {
+    e.preventDefault();
+    setIsDragging(false);
+    if (isProcessing) return;
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      runImportPipeline(file);
+    }
   }
 
   async function handleLoadSample(sampleKey: "hdfc" | "sbi" | "icici") {
@@ -182,7 +209,7 @@ export function ImportStatements({ accounts, categories, importBatches, transact
       headersSignature: sig,
       mapping: preview.mapping,
     });
-    setProfileSavedMsg("Column mapping saved for future statements with these headers.");
+    setProfileSavedMsg("Column layout saved for future statements.");
   }
 
   function toggleForceKeep(tempId: string) {
@@ -228,16 +255,15 @@ export function ImportStatements({ accounts, categories, importBatches, transact
     if (!preview) return;
     setIsProcessing(true);
     try {
+      const reviewInPreview = preview.transactions.filter(
+        (t) => !(t.isDuplicate && !t.forceKeep) && t.needsReview
+      ).length;
       const res = await expenseEngine.commitImport(preview);
       setPreview(null);
-      setCommitSuccess(
-        `Imported ${res.importedCount} transactions (${res.duplicateSkippedCount} duplicates skipped, ${res.transferCount} transfers & ${res.refundCount} refunds detected).`
-      );
-      const onboardingDone = await settingsRepo.getFlag("top30OnboardingDone");
-      if (!onboardingDone && res.importedCount > 0) {
-        await settingsRepo.setFlag("top30OnboardingDone", true);
-        setShowTop30Onboarding(true);
-      }
+      setCommitResultInfo({
+        message: `Imported ${res.importedCount} transactions (${res.duplicateSkippedCount} duplicates skipped).`,
+        reviewCount: reviewInPreview,
+      });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to save transactions.");
     } finally {
@@ -245,27 +271,64 @@ export function ImportStatements({ accounts, categories, importBatches, transact
     }
   }
 
+  const currentStep = preview ? 3 : activeAccountId ? 2 : 1;
+
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold tracking-tight text-slate-50">Import Bank Statements</h2>
-        <p className="text-sm text-slate-400">
-          Parse CSV, Excel (.xlsx/.xls), or digital PDF statements completely on-device.
-        </p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="text-2xl font-bold tracking-tight text-slate-50">Import Statement</h2>
+          <p className="text-sm text-slate-400">
+            Upload CSV, Excel, or PDF bank statements — processed 100% on your device.
+          </p>
+        </div>
+
+        {/* Visual Stepper */}
+        <div className="flex items-center gap-2 text-xs">
+          {[
+            { step: 1, label: "Account" },
+            { step: 2, label: "File" },
+            { step: 3, label: "Confirm" },
+          ].map((item, idx) => (
+            <div key={item.step} className="flex items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-semibold ${
+                  currentStep >= item.step
+                    ? "bg-emerald-500/20 text-emerald-300"
+                    : "bg-slate-900 text-slate-500"
+                }`}
+              >
+                <span>{item.step}.</span>
+                <span>{item.label}</span>
+              </span>
+              {idx < 2 && <span className="text-slate-700">→</span>}
+            </div>
+          ))}
+        </div>
       </div>
 
-      {commitSuccess && (
+      {commitResultInfo && (
         <div className="flex flex-col justify-between gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 sm:flex-row sm:items-center">
-          <div className="flex items-center gap-2.5 text-sm text-emerald-200">
+          <div className="flex items-center gap-2.5 text-sm text-emerald-100">
             <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-400" />
-            <span>{commitSuccess}</span>
+            <span>{commitResultInfo.message}</span>
           </div>
-          <button
-            onClick={() => setActivePage("dashboard")}
-            className="rounded-xl bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
-          >
-            View Dashboard
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {commitResultInfo.reviewCount > 0 && (
+              <button
+                onClick={() => setActivePage("transactions")}
+                className="min-h-[38px] rounded-xl bg-amber-400 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300"
+              >
+                Review {commitResultInfo.reviewCount} Payees
+              </button>
+            )}
+            <button
+              onClick={() => setActivePage("dashboard")}
+              className="min-h-[38px] rounded-xl bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+            >
+              View Overview
+            </button>
+          </div>
         </div>
       )}
 
@@ -276,29 +339,43 @@ export function ImportStatements({ accounts, categories, importBatches, transact
         </div>
       )}
 
-      {/* Account Selection or Quick Setup */}
-      <div className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-5">
-        <h3 className="text-sm font-semibold text-slate-100">1. Select Destination Account</h3>
+      {/* Step 1: Account Selection */}
+      <div className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-4 sm:p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-slate-100">1. Which account is this statement for?</h3>
+          {accounts.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowImportOptions((v) => !v)}
+              className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-slate-200"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              Options
+              {showImportOptions ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+            </button>
+          )}
+        </div>
+
         {accounts.length === 0 ? (
-          <div className="mt-3 grid gap-3 sm:grid-cols-4">
+          <div className="grid gap-3 sm:grid-cols-4">
             <input
               type="text"
               value={newBankName}
               onChange={(e) => setNewBankName(e.target.value)}
               placeholder="Bank (e.g. HDFC Bank)"
-              className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+              className="min-h-[42px] rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100"
             />
             <input
               type="text"
               value={newAccName}
               onChange={(e) => setNewAccName(e.target.value)}
               placeholder="Account Name"
-              className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+              className="min-h-[42px] rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100"
             />
             <select
               value={newAccType}
               onChange={(e) => setNewAccType(e.target.value as BankAccount["accountType"])}
-              className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+              className="min-h-[42px] rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100"
             >
               <option value="savings">Savings</option>
               <option value="current">Current</option>
@@ -307,62 +384,80 @@ export function ImportStatements({ accounts, categories, importBatches, transact
             </select>
             <button
               onClick={handleQuickCreateAccount}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400"
+              className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400"
             >
               <Plus className="h-4 w-4" />
               Create Account
             </button>
           </div>
         ) : (
-          <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <select
-              value={activeAccountId}
-              onChange={(e) => setSelectedAccountId(e.target.value)}
-              aria-label="Select bank account"
-              className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none sm:w-80"
-            >
-              {accounts.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.bankName} — {a.accountName} ({a.accountType.replace("_", " ")})
-                </option>
-              ))}
-            </select>
+          <select
+            value={activeAccountId}
+            onChange={(e) => setSelectedAccountId(e.target.value)}
+            aria-label="Select bank account"
+            className="min-h-[44px] w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none sm:max-w-md"
+          >
+            {accounts.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.bankName} — {a.accountName} ({a.accountType.replace("_", " ")})
+              </option>
+            ))}
+          </select>
+        )}
 
-            <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={useLLMForImports}
-                  onChange={(e) => setUseLLMForImports(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-700 bg-slate-950 text-emerald-500"
-                />
-                <Sparkles className="h-3.5 w-3.5 text-purple-400" />
-                Use Local WebLLM for unknowns ({llmStatus === "ready" ? "Ready" : "Not loaded"})
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={enableOCR}
-                  onChange={(e) => setEnableOCR(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-700 bg-slate-950 text-emerald-500"
-                />
-                OCR fallback for scanned PDFs
-              </label>
-            </div>
+        {showImportOptions && (
+          <div className="flex flex-wrap items-center gap-4 border-t border-slate-800/80 pt-3 text-xs text-slate-300">
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={useLLMForImports}
+                onChange={(e) => setUseLLMForImports(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-700 bg-slate-950 text-emerald-500"
+              />
+              <Sparkles className="h-3.5 w-3.5 text-purple-400" />
+              <span>
+                Use local AI for unclear payees ({llmStatus === "ready" ? "Ready" : "Optional — load in Settings"})
+              </span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={enableOCR}
+                onChange={(e) => setEnableOCR(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-700 bg-slate-950 text-emerald-500"
+              />
+              <span>Scan text from image-based PDFs (OCR)</span>
+            </label>
           </div>
         )}
       </div>
 
-      {/* Upload Dropzone & Sample Loaders */}
-      <div className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-5">
-        <h3 className="text-sm font-semibold text-slate-100">2. Upload Statement File</h3>
-        <label className="mt-3 flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-700 bg-slate-950/60 px-6 py-10 text-center transition hover:border-emerald-500/60 hover:bg-slate-900/80">
-          <Upload className="h-8 w-8 text-emerald-400" />
-          <p className="mt-3 text-sm font-medium text-slate-100">
-            {isProcessing ? progressMsg || "Processing..." : "Click to choose CSV, XLSX, XLS, or PDF"}
+      {/* Step 2: Upload Dropzone & Sample Loaders */}
+      <div className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-4 sm:p-5">
+        <h3 className="text-sm font-semibold text-slate-100">2. Choose or Drop Your Statement</h3>
+        <label
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDragging(true);
+          }}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={handleDrop}
+          className={`mt-3 flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-9 text-center transition ${
+            isDragging
+              ? "border-emerald-400 bg-emerald-500/10"
+              : "border-slate-700 bg-slate-950/60 hover:border-emerald-500/60 hover:bg-slate-900/80"
+          }`}
+        >
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-400">
+            <Upload className="h-6 w-6" />
+          </div>
+          <p className="mt-3 text-sm font-semibold text-slate-100">
+            {isProcessing
+              ? progressMsg || "Reading statement..."
+              : "Tap to select a file or drag & drop here"}
           </p>
           <p className="mt-1 text-xs text-slate-400">
-            Processed 100% locally in your browser · Nothing leaves your device
+            Supports CSV, Excel (.xlsx / .xls), and PDF · Nothing leaves your device
           </p>
           <input
             type="file"
@@ -373,60 +468,65 @@ export function ImportStatements({ accounts, categories, importBatches, transact
           />
         </label>
 
-        {/* Anonymized sample statements for safe testing */}
+        {/* Anonymized sample statements */}
         <div className="mt-4 flex flex-wrap items-center gap-2 text-xs">
-          <span className="text-slate-400">Try anonymized sample statements:</span>
+          <span className="text-slate-400">Or try a sample statement:</span>
           <button
+            type="button"
             onClick={() => handleLoadSample("hdfc")}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/70 px-2.5 py-1.5 text-slate-200 hover:border-emerald-500/50"
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/70 px-3 py-1.5 text-slate-200 hover:border-emerald-500/50"
           >
             <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-400" />
-            HDFC Sample CSV
+            HDFC Sample
           </button>
           <button
+            type="button"
             onClick={() => handleLoadSample("sbi")}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/70 px-2.5 py-1.5 text-slate-200 hover:border-emerald-500/50"
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/70 px-3 py-1.5 text-slate-200 hover:border-emerald-500/50"
           >
             <FileSpreadsheet className="h-3.5 w-3.5 text-sky-400" />
-            SBI Sample CSV
+            SBI Sample
           </button>
           <button
+            type="button"
             onClick={() => handleLoadSample("icici")}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/70 px-2.5 py-1.5 text-slate-200 hover:border-emerald-500/50"
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/70 px-3 py-1.5 text-slate-200 hover:border-emerald-500/50"
           >
             <FileText className="h-3.5 w-3.5 text-amber-400" />
-            ICICI Credit Card CSV
+            ICICI Credit Card
           </button>
         </div>
       </div>
 
-      {/* Preview & Column Mapping */}
+      {/* Step 3: Preview & Confirm */}
       {preview && (
-        <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/80 p-5">
+        <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/80 p-4 sm:p-5">
           <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
             <div>
-              <h3 className="text-base font-semibold text-slate-50">
-                3. Import Preview — {preview.fileName}
+              <h3 className="text-base font-bold text-slate-50">
+                3. Review Before Importing — {preview.fileName}
               </h3>
               <p className="text-xs text-slate-400">
-                Detected format: {preview.detectedBank ?? "Generic Statement"} · {preview.totalRows} raw rows ·{" "}
-                {preview.failedRows} non-transaction/skipped rows
+                {preview.detectedBank ?? "Generic format"} · {preview.transactions.length} transactions found
+                {preview.failedRows > 0 ? ` · ${preview.failedRows} non-transaction rows skipped` : ""}
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
-                onClick={handleSaveBankProfile}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                type="button"
+                onClick={() => setShowColumnMapping((v) => !v)}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-700 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800"
               >
-                <Save className="h-3.5 w-3.5" />
-                Save Bank Profile
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                {showColumnMapping ? "Hide Columns" : "Adjust Columns"}
               </button>
               <button
+                type="button"
                 onClick={handleCommitImport}
-                disabled={isProcessing}
-                className="rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                disabled={isProcessing || preview.transactions.length === 0}
+                className="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-emerald-500 px-5 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
               >
-                Commit {preview.transactions.length - preview.duplicateCount} Transactions
+                Import {preview.transactions.length - preview.duplicateCount} Transactions
               </button>
             </div>
           </div>
@@ -437,105 +537,174 @@ export function ImportStatements({ accounts, categories, importBatches, transact
 
           {preview.previousBatchWarning && (
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
-              Note: A file with this exact SHA-256 hash was previously imported on{" "}
-              {formatDateShort(preview.previousBatchWarning.createdAt)}. Duplicate transactions are automatically flagged below.
+              Heads up: You already imported this file on{" "}
+              {formatDateShort(preview.previousBatchWarning.createdAt)}. Duplicate rows are skipped automatically below.
             </div>
           )}
 
-          {/* Column Mapping Controls */}
-          <div className="grid gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 sm:grid-cols-4 lg:grid-cols-7">
-            {(
-              [
-                ["date", "Date Column"],
-                ["description", "Description"],
-                ["debit", "Debit / Withdrawal"],
-                ["credit", "Credit / Deposit"],
-                ["amount", "Single Amount (opt)"],
-                ["typeColumn", "Dr/Cr Column (opt)"],
-                ["balance", "Balance"],
-              ] as Array<[keyof ColumnMapping, string]>
-            ).map(([field, label]) => (
-              <div key={field}>
-                <label className="block text-[11px] font-medium text-slate-400">{label}</label>
-                <select
-                  value={preview.mapping[field] ?? ""}
-                  onChange={(e) => handleMappingUpdate(field, e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-800 bg-slate-900 px-2 py-1.5 text-xs text-slate-100"
+          {/* Collapsible Column Mapping Controls */}
+          {showColumnMapping && (
+            <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold text-slate-200">Column Mapping</p>
+                <button
+                  type="button"
+                  onClick={handleSaveBankProfile}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800"
                 >
-                  <option value="">-- None --</option>
-                  {preview.headers.map((h) => (
-                    <option key={h} value={h}>
-                      {h}
-                    </option>
-                  ))}
-                </select>
+                  <Save className="h-3 w-3" />
+                  Remember this layout
+                </button>
               </div>
-            ))}
-          </div>
+              <div className="grid gap-3 sm:grid-cols-4 lg:grid-cols-7">
+                {(
+                  [
+                    ["date", "Date"],
+                    ["description", "Description"],
+                    ["debit", "Debit / Out"],
+                    ["credit", "Credit / In"],
+                    ["amount", "Single Amount"],
+                    ["typeColumn", "Dr/Cr Column"],
+                    ["balance", "Balance"],
+                  ] as Array<[keyof ColumnMapping, string]>
+                ).map(([field, label]) => (
+                  <div key={field}>
+                    <label className="block text-[11px] font-medium text-slate-400">{label}</label>
+                    <select
+                      value={preview.mapping[field] ?? ""}
+                      onChange={(e) => handleMappingUpdate(field, e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-800 bg-slate-900 px-2 py-1.5 text-xs text-slate-100"
+                    >
+                      <option value="">-- None --</option>
+                      {preview.headers.map((h) => (
+                        <option key={h} value={h}>
+                          {h}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {preview.transactions.length === 0 && (
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
-              No transactions were extracted with the current column mapping. Check the{" "}
-              <strong>Diagnostic Logs</strong> below or adjust the column dropdowns above (for example, map{" "}
-              <strong>Single Amount</strong> + <strong>Dr/Cr Column</strong> if your bank does not use separate Debit/Credit columns).
+              No transactions matched these columns. Adjust the column dropdowns above (for instance, choose{" "}
+              <strong>Single Amount</strong> + <strong>Dr/Cr Column</strong> if your bank combines debits and credits in one column).
             </div>
           )}
 
           {/* Summary Badges */}
           {(() => {
             const activePreviewTxs = preview.transactions.filter((t) => !(t.isDuplicate && !t.forceKeep));
-            const autoPayees = new Set<string>();
-            const reviewPayees = new Set<string>();
-            for (const tx of activePreviewTxs) {
-              const k = tx.payeeKey || (tx.payeeName ?? tx.normalizedDescription).toLowerCase();
-              if (tx.needsReview) reviewPayees.add(k);
-              else autoPayees.add(k);
-            }
             const autoRows = activePreviewTxs.filter((t) => !t.needsReview).length;
             const reviewRows = activePreviewTxs.filter((t) => t.needsReview).length;
             return (
-              <div className="grid gap-3 sm:grid-cols-6">
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
                 <div className="rounded-xl bg-slate-950/70 p-3">
-                  <p className="text-[11px] text-slate-400">New Debits</p>
-                  <p className="text-base font-semibold text-rose-400">{formatINR(preview.totalDebitPaise)}</p>
+                  <p className="text-[11px] text-slate-400">New Spending</p>
+                  <p className="text-base font-bold text-rose-400 tabular-nums">
+                    {formatINR(preview.totalDebitPaise, true)}
+                  </p>
                 </div>
                 <div className="rounded-xl bg-slate-950/70 p-3">
                   <p className="text-[11px] text-slate-400">New Credits</p>
-                  <p className="text-base font-semibold text-emerald-400">{formatINR(preview.totalCreditPaise)}</p>
+                  <p className="text-base font-bold text-emerald-400 tabular-nums">
+                    {formatINR(preview.totalCreditPaise, true)}
+                  </p>
                 </div>
                 <div className="rounded-xl bg-slate-950/70 p-3">
-                  <p className="text-[11px] text-slate-400">Auto-Categorized</p>
-                  <p className="text-base font-semibold text-emerald-300">
-                    {autoRows} rows ({autoPayees.size} payees)
-                  </p>
+                  <p className="text-[11px] text-slate-400">Auto-Sorted</p>
+                  <p className="text-base font-bold text-emerald-300 tabular-nums">{autoRows}</p>
                 </div>
                 <div className="rounded-xl bg-slate-950/70 p-3">
                   <p className="text-[11px] text-slate-400">Needs Review</p>
-                  <p className="text-base font-semibold text-amber-300">
-                    {reviewRows} rows ({reviewPayees.size} payees)
-                  </p>
+                  <p className="text-base font-bold text-amber-300 tabular-nums">{reviewRows}</p>
                 </div>
-                <div className="rounded-xl bg-slate-950/70 p-3">
+                <div className="col-span-2 rounded-xl bg-slate-950/70 p-3 sm:col-span-1">
                   <p className="text-[11px] text-slate-400">Duplicates Skipped</p>
-                  <p className="text-base font-semibold text-slate-300">{preview.duplicateCount}</p>
-                </div>
-                <div className="rounded-xl bg-slate-950/70 p-3">
-                  <p className="text-[11px] text-slate-400">Transfers / Refunds</p>
-                  <p className="text-base font-semibold text-sky-400">
-                    {preview.transferCount} / {preview.refundCount}
+                  <p className="text-base font-bold text-slate-300 tabular-nums">
+                    {preview.duplicateCount}
                   </p>
                 </div>
               </div>
             );
           })()}
 
-          {/* Preview Rows Table */}
-          <div className="max-h-96 overflow-auto rounded-xl border border-slate-800">
+          {/* Mobile Preview Cards */}
+          <div className="max-h-96 space-y-2 overflow-y-auto md:hidden">
+            {preview.transactions.map((tx) => (
+              <div
+                key={tx.tempId}
+                className={`rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-2 ${
+                  tx.isDuplicate && !tx.forceKeep ? "opacity-55" : ""
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-slate-100">
+                      {tx.merchantName || tx.normalizedDescription}
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      {formatDateShort(tx.transactionDate)}
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 text-xs font-bold tabular-nums ${
+                      tx.isTransfer || tx.type === "transfer"
+                        ? "text-sky-400"
+                        : tx.type === "credit" || tx.type === "refund"
+                          ? "text-emerald-400"
+                          : "text-rose-300"
+                    }`}
+                  >
+                    {tx.type === "credit" || tx.type === "refund" ? "+" : "-"}
+                    {formatINR(tx.amount)}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleRowDirection(tx.tempId)}
+                      className="rounded-md border border-slate-700 px-2 py-0.5 text-[10px] font-semibold capitalize text-slate-300"
+                    >
+                      {tx.type} ⇄
+                    </button>
+                    <CategoryBadge
+                      categoryId={tx.isTransfer ? undefined : tx.categoryId}
+                      label={tx.isTransfer ? "Transfer" : categoryMap.get(tx.categoryId) ?? "Other"}
+                    />
+                  </div>
+                  {tx.isDuplicate ? (
+                    <button
+                      type="button"
+                      onClick={() => toggleForceKeep(tx.tempId)}
+                      className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                        tx.forceKeep
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "bg-amber-500/20 text-amber-300"
+                      }`}
+                    >
+                      {tx.forceKeep ? "Keeping" : "Duplicate · Keep?"}
+                    </button>
+                  ) : (
+                    <span className="text-[10px] text-emerald-400">Ready</span>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop Preview Table */}
+          <div className="hidden max-h-96 overflow-auto rounded-xl border border-slate-800 md:block">
             <table className="w-full text-left text-xs">
               <thead className="sticky top-0 bg-slate-900 text-slate-400">
                 <tr>
                   <th className="px-3 py-2">Date</th>
-                  <th className="px-3 py-2">Narration / Merchant</th>
+                  <th className="px-3 py-2">Payee / Description</th>
                   <th className="px-3 py-2">Type</th>
                   <th className="px-3 py-2">Category</th>
                   <th className="px-3 py-2 text-right">Amount</th>
@@ -573,12 +742,20 @@ export function ImportStatements({ accounts, categories, importBatches, transact
                         {tx.type}
                       </button>
                     </td>
-                    <td className="whitespace-nowrap px-3 py-2 text-slate-200">
-                      {tx.isTransfer ? "Transfer" : categoryMap.get(tx.categoryId) ?? "Other"}{" "}
-                      <span className="text-[10px] text-slate-500">({tx.classificationSource})</span>
+                    <td className="whitespace-nowrap px-3 py-2">
+                      {tx.isTransfer ? (
+                        <span className="rounded-md bg-sky-500/15 px-2 py-0.5 text-[11px] text-sky-300">
+                          Transfer
+                        </span>
+                      ) : (
+                        <CategoryBadge
+                          categoryId={tx.categoryId}
+                          label={categoryMap.get(tx.categoryId) ?? "Other"}
+                        />
+                      )}
                     </td>
                     <td
-                      className={`whitespace-nowrap px-3 py-2 text-right font-semibold ${
+                      className={`whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums ${
                         tx.isTransfer || tx.type === "transfer"
                           ? "text-sky-400"
                           : tx.type === "credit" || tx.type === "refund"
@@ -600,7 +777,7 @@ export function ImportStatements({ accounts, categories, importBatches, transact
                               : "bg-amber-500/20 text-amber-300"
                           }`}
                         >
-                          {tx.forceKeep ? "Keeping (Override)" : "Duplicate · Keep?"}
+                          {tx.forceKeep ? "Keeping" : "Duplicate · Keep?"}
                         </button>
                       ) : (
                         <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] text-emerald-300">
@@ -616,31 +793,33 @@ export function ImportStatements({ accounts, categories, importBatches, transact
         </div>
       )}
 
-      {/* Diagnostic Logs Panel */}
+      {/* Diagnostic Logs Toggle */}
       {diagnosticLogs.length > 0 && (
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+        <div className="rounded-2xl border border-slate-800/80 bg-slate-900/50 p-3.5">
           <div className="flex items-center justify-between gap-2">
             <button
               onClick={() => setShowLogs((v) => !v)}
-              className="flex items-center gap-2 text-xs font-semibold text-slate-200 hover:text-emerald-300"
+              className="flex items-center gap-2 text-xs font-medium text-slate-400 hover:text-slate-200"
             >
-              <Terminal className="h-4 w-4 text-emerald-400" />
-              Import Diagnostic Logs ({diagnosticLogs.length} entries) — {showLogs ? "Hide" : "Show"}
+              <Terminal className="h-3.5 w-3.5 text-emerald-400" />
+              Import details ({diagnosticLogs.length}) · {showLogs ? "Hide" : "Show"}
             </button>
-            <button
-              onClick={async () => {
-                await navigator.clipboard?.writeText(diagnosticLogs.join("\n"));
-                setCopiedLogs(true);
-                setTimeout(() => setCopiedLogs(false), 2000);
-              }}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
-            >
-              <Copy className="h-3 w-3" />
-              {copiedLogs ? "Copied" : "Copy Logs"}
-            </button>
+            {showLogs && (
+              <button
+                onClick={async () => {
+                  await navigator.clipboard?.writeText(diagnosticLogs.join("\n"));
+                  setCopiedLogs(true);
+                  setTimeout(() => setCopiedLogs(false), 2000);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+              >
+                <Copy className="h-3 w-3" />
+                {copiedLogs ? "Copied" : "Copy"}
+              </button>
+            )}
           </div>
           {showLogs && (
-            <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-slate-300">
+            <pre className="mt-3 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-slate-300">
               {diagnosticLogs.join("\n")}
             </pre>
           )}
@@ -649,35 +828,26 @@ export function ImportStatements({ accounts, categories, importBatches, transact
 
       {/* Recent Import History */}
       {importBatches.length > 0 && (
-        <div className="rounded-2xl border border-slate-800/80 bg-slate-900/60 p-5">
-          <h3 className="text-sm font-semibold text-slate-100">Import History</h3>
+        <div className="rounded-2xl border border-slate-800/80 bg-slate-900/60 p-4 sm:p-5">
+          <h3 className="text-sm font-semibold text-slate-100">Past Imports</h3>
           <div className="mt-3 space-y-2">
-            {importBatches.slice(0, 8).map((b) => (
+            {importBatches.slice(0, 6).map((b) => (
               <div
                 key={b.id}
                 className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-950/60 px-3.5 py-2.5 text-xs"
               >
-                <div>
+                <div className="min-w-0">
                   <span className="font-medium text-slate-100">{b.fileName}</span>
                   <span className="ml-2 text-slate-500">{formatDateShort(b.createdAt)}</span>
                 </div>
-                <div className="flex items-center gap-3 text-slate-400">
-                  <span className="text-emerald-400">+{b.importedRows} imported</span>
-                  <span>{b.duplicateRows} duplicates</span>
-                  <span className="uppercase">{b.fileType}</span>
+                <div className="flex items-center gap-3 text-slate-400 tabular-nums">
+                  <span className="text-emerald-400">+{b.importedRows} added</span>
+                  {b.duplicateRows > 0 && <span>{b.duplicateRows} duplicates</span>}
                 </div>
               </div>
             ))}
           </div>
         </div>
-      )}
-      {/* Top 30 Payees Onboarding Modal after first import */}
-      {showTop30Onboarding && transactions.length > 0 && (
-        <TopPayeesOnboarding
-          transactions={transactions}
-          categories={categories}
-          onClose={() => setShowTop30Onboarding(false)}
-        />
       )}
     </div>
   );

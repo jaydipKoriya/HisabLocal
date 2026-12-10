@@ -1,9 +1,14 @@
+import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowDownRight,
+  ArrowRight,
   ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
   PiggyBank,
   Repeat,
+  ShieldCheck,
   Upload,
   Wallet,
 } from "lucide-react";
@@ -18,6 +23,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { CategoryIconBox } from "../components/common/CategoryBadge";
 import { EmptyState } from "../components/common/EmptyState";
 import { StatCard } from "../components/common/StatCard";
 import {
@@ -37,12 +43,28 @@ interface DashboardProps {
   classificationLogs?: ClassificationLog[];
 }
 
+function formatAxisRupees(value: number): string {
+  if (value >= 100000) return `₹${(value / 100000).toFixed(1)}L`;
+  if (value >= 1000) return `₹${Math.round(value / 1000)}k`;
+  return `₹${value}`;
+}
+
+function formatTooltipRupees(value: unknown): string {
+  const num = typeof value === "number" ? value : Number(value) || 0;
+  return formatINR(Math.round(num * 100), true);
+}
+
 export function Dashboard({ transactions, categories, classificationLogs = [] }: DashboardProps) {
   const { selectedMonth, setSelectedMonth, setActivePage } = useAppStore();
+  const [showPipelineDetails, setShowPipelineDetails] = useState(false);
 
-  const availableMonths = Array.from(
-    new Set(transactions.filter((t) => !t.isDuplicate).map((t) => getMonthKey(t.transactionDate)))
-  ).sort((a, b) => b.localeCompare(a));
+  const availableMonths = useMemo(
+    () =>
+      Array.from(
+        new Set(transactions.filter((t) => !t.isDuplicate).map((t) => getMonthKey(t.transactionDate)))
+      ).sort((a, b) => b.localeCompare(a)),
+    [transactions]
+  );
 
   const effectiveMonth = selectedMonth === "all" ? undefined : selectedMonth;
   const summary = computeMonthlySummary(transactions, effectiveMonth);
@@ -54,7 +76,15 @@ export function Dashboard({ transactions, categories, classificationLogs = [] }:
     Income: Math.round(paiseToRupees(t.totalIncomePaise)),
   }));
 
-  const reviewCount = transactions.filter((t) => !t.isDuplicate && t.needsReview).length;
+  const { reviewCount, reviewPayeeCount } = useMemo(() => {
+    const pending = transactions.filter(
+      (t) => !t.isDuplicate && (t.needsReview || (t.isP2P && t.classificationSource !== "manual"))
+    );
+    const keys = new Set(
+      pending.map((t) => t.payeeKey || t.vpa || t.merchantName || t.description)
+    );
+    return { reviewCount: pending.length, reviewPayeeCount: keys.size };
+  }, [transactions]);
 
   const nonDup = transactions.filter((t) => !t.isDuplicate && !t.isTransfer);
   const autoCount = nonDup.filter((t) => !t.needsReview && t.classificationSource !== "unknown").length;
@@ -83,9 +113,9 @@ export function Dashboard({ transactions, categories, classificationLogs = [] }:
       {/* Header & Month Selector */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="text-2xl font-bold tracking-tight text-slate-50">Dashboard</h2>
+          <h2 className="text-2xl font-bold tracking-tight text-slate-50">Overview</h2>
           <p className="text-sm text-slate-400">
-            100% local financial overview · All calculations in integer paise
+            {effectiveMonth ? formatMonthLabel(effectiveMonth) : "All time"} · Stored privately on your device
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -93,7 +123,7 @@ export function Dashboard({ transactions, categories, classificationLogs = [] }:
             value={selectedMonth}
             onChange={(e) => setSelectedMonth(e.target.value)}
             aria-label="Filter dashboard month"
-            className="rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-sm text-slate-200 focus:border-emerald-500 focus:outline-none"
+            className="min-h-[42px] flex-1 rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-sm text-slate-200 focus:border-emerald-500 focus:outline-none sm:flex-initial"
           >
             <option value="all">All Time</option>
             {availableMonths.map((m) => (
@@ -104,10 +134,10 @@ export function Dashboard({ transactions, categories, classificationLogs = [] }:
           </select>
           <button
             onClick={() => setActivePage("import")}
-            className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400"
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400"
           >
             <Upload className="h-4 w-4" />
-            Import Statement
+            <span>Import</span>
           </button>
         </div>
       </div>
@@ -115,18 +145,25 @@ export function Dashboard({ transactions, categories, classificationLogs = [] }:
       {/* Review Alert Banner */}
       {reviewCount > 0 && (
         <div className="flex flex-col justify-between gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 sm:flex-row sm:items-center">
-          <div className="flex items-center gap-3">
-            <AlertTriangle className="h-5 w-5 shrink-0 text-amber-400" />
-            <p className="text-sm text-amber-100">
-              <span className="font-semibold">{reviewCount} transactions</span> need quick category review.
-              Your corrections automatically create deterministic merchant rules.
-            </p>
+          <div className="flex items-start gap-3 sm:items-center">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300">
+              <AlertTriangle className="h-4.5 w-4.5" />
+            </div>
+            <div>
+              <p className="text-sm font-semibold text-amber-100">
+                {reviewPayeeCount} {reviewPayeeCount === 1 ? "payee needs" : "payees need"} a quick category check
+              </p>
+              <p className="text-xs text-amber-200/80">
+                Covering {reviewCount} {reviewCount === 1 ? "payment" : "payments"}. Label once and future payments are sorted automatically.
+              </p>
+            </div>
           </div>
           <button
             onClick={() => setActivePage("transactions")}
-            className="shrink-0 rounded-xl bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300"
+            className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-amber-400 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-300"
           >
             Review Now
+            <ArrowRight className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
@@ -139,7 +176,7 @@ export function Dashboard({ transactions, categories, classificationLogs = [] }:
           action={
             <button
               onClick={() => setActivePage("import")}
-              className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400"
             >
               <Upload className="h-4 w-4" />
               Import Your First Statement
@@ -149,9 +186,9 @@ export function Dashboard({ transactions, categories, classificationLogs = [] }:
       ) : (
         <>
           {/* Stat Cards */}
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
             <StatCard
-              label="Monthly Expenses"
+              label="Total Spent"
               value={formatINR(summary.totalExpensePaise, true)}
               sublabel={
                 summary.totalRefundPaise > 0
@@ -162,27 +199,27 @@ export function Dashboard({ transactions, categories, classificationLogs = [] }:
               accent="rose"
             />
             <StatCard
-              label="Income"
+              label="Total Income"
               value={formatINR(summary.totalIncomePaise, true)}
               sublabel={summary.label}
               icon={<ArrowDownRight className="h-5 w-5" />}
               accent="emerald"
             />
             <StatCard
-              label="Net Savings"
+              label="Net Saved"
               value={formatINR(summary.netSavingsPaise, true)}
               sublabel={
                 summary.totalIncomePaise > 0
-                  ? `${Math.round((summary.netSavingsPaise / summary.totalIncomePaise) * 100)}% savings rate`
+                  ? `${Math.round((summary.netSavingsPaise / summary.totalIncomePaise) * 100)}% of income`
                   : "Income minus expenses"
               }
               icon={<PiggyBank className="h-5 w-5" />}
               accent="sky"
             />
             <StatCard
-              label="Self Transfers Excluded"
+              label="Transfers Excluded"
               value={formatINR(summary.totalTransferPaise, true)}
-              sublabel="CC bills, ATM & own-account"
+              sublabel="Self & credit card bills"
               icon={<Repeat className="h-5 w-5" />}
               accent="slate"
             />
@@ -190,10 +227,14 @@ export function Dashboard({ transactions, categories, classificationLogs = [] }:
 
           {/* Charts Grid */}
           <div className="grid gap-6 lg:grid-cols-2">
-            <div className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-5">
-              <h3 className="text-sm font-semibold text-slate-100">Income vs Expenses Trend</h3>
-              <p className="text-xs text-slate-400">Monthly comparison in INR</p>
-              <div className="mt-4 h-64">
+            <div className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-4 sm:p-5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-100">Income vs Spending</h3>
+                  <p className="text-xs text-slate-400">Last 6 months</p>
+                </div>
+              </div>
+              <div className="mt-4 h-60 sm:h-64">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={trends}>
                     <defs>
@@ -207,14 +248,16 @@ export function Dashboard({ transactions, categories, classificationLogs = [] }:
                       </linearGradient>
                     </defs>
                     <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                    <XAxis dataKey="month" stroke="#94a3b8" fontSize={12} />
-                    <YAxis stroke="#94a3b8" fontSize={12} />
+                    <XAxis dataKey="month" stroke="#94a3b8" fontSize={11} />
+                    <YAxis stroke="#94a3b8" fontSize={11} tickFormatter={formatAxisRupees} width={54} />
                     <Tooltip
+                      formatter={(val) => formatTooltipRupees(val)}
                       contentStyle={{
                         backgroundColor: "#0f172a",
                         borderColor: "#1e293b",
                         borderRadius: "12px",
                         color: "#f8fafc",
+                        fontSize: "12px",
                       }}
                     />
                     <Area type="monotone" dataKey="Income" stroke="#10b981" fill="url(#incGrad)" strokeWidth={2} />
@@ -224,26 +267,42 @@ export function Dashboard({ transactions, categories, classificationLogs = [] }:
               </div>
             </div>
 
-            <div className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-5">
-              <h3 className="text-sm font-semibold text-slate-100">Category Breakdown</h3>
-              <p className="text-xs text-slate-400">Net spending by category</p>
-              <div className="mt-4 h-64">
+            <div className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-4 sm:p-5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-100">Top Spending Categories</h3>
+                  <p className="text-xs text-slate-400">Net of refunds</p>
+                </div>
+                <button
+                  onClick={() => setActivePage("analytics")}
+                  className="text-xs font-medium text-emerald-400 hover:text-emerald-300"
+                >
+                  Full insights →
+                </button>
+              </div>
+              <div className="mt-4 h-60 sm:h-64">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
                     data={categoryBreakdown.slice(0, 6).map((c) => ({
                       name: c.categoryName.split(" ")[0],
+                      fullName: c.categoryName,
                       Amount: Math.round(paiseToRupees(c.netPaise)),
                     }))}
                   >
                     <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                    <XAxis dataKey="name" stroke="#94a3b8" fontSize={12} />
-                    <YAxis stroke="#94a3b8" fontSize={12} />
+                    <XAxis dataKey="name" stroke="#94a3b8" fontSize={11} />
+                    <YAxis stroke="#94a3b8" fontSize={11} tickFormatter={formatAxisRupees} width={54} />
                     <Tooltip
+                      formatter={(val) => [formatTooltipRupees(val), "Spent"]}
+                      labelFormatter={(_, payload) =>
+                        (payload?.[0]?.payload as { fullName?: string } | undefined)?.fullName ?? ""
+                      }
                       contentStyle={{
                         backgroundColor: "#0f172a",
                         borderColor: "#1e293b",
                         borderRadius: "12px",
                         color: "#f8fafc",
+                        fontSize: "12px",
                       }}
                     />
                     <Bar dataKey="Amount" fill="#10b981" radius={[8, 8, 0, 0]} />
@@ -255,92 +314,145 @@ export function Dashboard({ transactions, categories, classificationLogs = [] }:
 
           {/* Top Merchants & Category List */}
           <div className="grid gap-6 lg:grid-cols-2">
-            <div className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-5">
-              <h3 className="text-sm font-semibold text-slate-100">Top Merchants</h3>
-              <div className="mt-4 space-y-3">
+            <div className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-4 sm:p-5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-100">Where Money Went</h3>
+                <button
+                  onClick={() => setActivePage("transactions")}
+                  className="text-xs font-medium text-emerald-400 hover:text-emerald-300"
+                >
+                  All activity →
+                </button>
+              </div>
+              <div className="mt-4 space-y-2.5">
                 {topMerchants.length === 0 ? (
                   <p className="text-sm text-slate-400">No merchant expenses recorded for this period.</p>
                 ) : (
-                  topMerchants.map((m) => (
-                    <div key={m.merchantName} className="flex items-center justify-between rounded-xl bg-slate-950/60 px-3.5 py-2.5">
-                      <div>
-                        <p className="text-sm font-medium text-slate-100">{m.merchantName}</p>
-                        <p className="text-xs text-slate-400">{m.count} transactions</p>
+                  topMerchants.map((m, idx) => (
+                    <div
+                      key={m.merchantName}
+                      className="flex items-center justify-between gap-3 rounded-xl bg-slate-950/60 px-3.5 py-2.5"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-xs font-semibold text-slate-300">
+                          {idx + 1}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium text-slate-100">{m.merchantName}</p>
+                          <p className="text-xs text-slate-400">
+                            {m.count} {m.count === 1 ? "payment" : "payments"}
+                          </p>
+                        </div>
                       </div>
-                      <span className="text-sm font-semibold text-slate-100">{formatINR(m.totalPaise)}</span>
+                      <span className="shrink-0 text-sm font-semibold text-slate-100 tabular-nums">
+                        {formatINR(m.totalPaise)}
+                      </span>
                     </div>
                   ))
                 )}
               </div>
             </div>
 
-            <div className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-5">
-              <h3 className="text-sm font-semibold text-slate-100">Category Allocation</h3>
-              <div className="mt-4 space-y-3">
-                {categoryBreakdown.slice(0, 6).map((cat) => (
-                  <div key={cat.categoryId} className="space-y-1.5">
-                    <div className="flex items-center justify-between text-sm">
-                      <span className="text-slate-200">{cat.categoryName}</span>
-                      <span className="font-medium text-slate-100">
-                        {formatINR(cat.netPaise)}{" "}
-                        <span className="text-xs text-slate-400">({cat.sharePercent}%)</span>
-                      </span>
+            <div className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-4 sm:p-5">
+              <h3 className="text-sm font-semibold text-slate-100">Category Breakdown</h3>
+              <div className="mt-4 space-y-3.5">
+                {categoryBreakdown.length === 0 ? (
+                  <p className="text-sm text-slate-400">No categorized expenses yet.</p>
+                ) : (
+                  categoryBreakdown.slice(0, 6).map((cat) => (
+                    <div key={cat.categoryId} className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-sm">
+                        <span className="flex min-w-0 items-center gap-2.5 text-slate-200">
+                          <CategoryIconBox categoryId={cat.categoryId} size="sm" />
+                          <span className="truncate font-medium">{cat.categoryName}</span>
+                        </span>
+                        <span className="shrink-0 font-semibold text-slate-100 tabular-nums">
+                          {formatINR(cat.netPaise)}{" "}
+                          <span className="text-xs font-normal text-slate-400">({cat.sharePercent}%)</span>
+                        </span>
+                      </div>
+                      <div className="h-2 overflow-hidden rounded-full bg-slate-800">
+                        <div
+                          className="h-full rounded-full bg-emerald-500 transition-all"
+                          style={{ width: `${Math.min(100, cat.sharePercent)}%` }}
+                        />
+                      </div>
                     </div>
-                    <div className="h-2 overflow-hidden rounded-full bg-slate-800">
-                      <div
-                        className="h-full rounded-full bg-emerald-500"
-                        style={{ width: `${Math.min(100, cat.sharePercent)}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </div>
           </div>
 
-          {/* Categorization Metrics */}
-          <div className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-5">
-            <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-100">On-Device Categorization Metrics</h3>
-                <p className="text-xs text-slate-400">
-                  Layered pipeline performance (Rules → Bank Codes → MCC → Keywords → kNN → LLM)
-                </p>
-              </div>
-              {reviewCount > 0 && (
-                <button
-                  onClick={() => setActivePage("transactions")}
-                  className="self-start rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-xs font-medium text-amber-300 hover:bg-amber-500/20"
-                >
-                  Open Review Queue ({reviewCount})
-                </button>
-              )}
-            </div>
-
-            <div className="mt-4 grid gap-3 sm:grid-cols-3">
-              <div className="rounded-xl bg-slate-950/60 p-3.5">
-                <p className="text-[11px] uppercase tracking-wider text-slate-400">Auto-Categorized (Count)</p>
-                <p className="mt-1 text-xl font-bold text-emerald-400">{autoRateCount}%</p>
-                <p className="text-xs text-slate-400">
-                  {autoCount} of {nonDup.length} non-transfer rows
-                </p>
-              </div>
-              <div className="rounded-xl bg-slate-950/60 p-3.5">
-                <p className="text-[11px] uppercase tracking-wider text-slate-400">Auto-Categorized (Spend)</p>
-                <p className="mt-1 text-xl font-bold text-emerald-400">{autoRateSpend}%</p>
-                <p className="text-xs text-slate-400">{formatINR(autoSpendPaise, true)} covered</p>
-              </div>
-              <div className="rounded-xl bg-slate-950/60 p-3.5">
-                <p className="text-[11px] uppercase tracking-wider text-slate-400">Correction Rate by Source</p>
-                <div className="mt-1.5 flex flex-wrap gap-2 text-xs">
-                  {correctionBySource.map((s) => (
-                    <span key={s.method} className="rounded-md bg-slate-900 px-2 py-1 text-slate-300">
-                      <strong className="uppercase">{s.method}</strong>: {s.total > 0 ? `${s.rate}% (${s.corrected}/${s.total})` : "—"}
-                    </span>
-                  ))}
+          {/* Smart Categorization Summary */}
+          <div className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-4 sm:p-5">
+            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+              <div className="flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
+                  <ShieldCheck className="h-4.5 w-4.5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-100">
+                    Automatic Sorting Coverage
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    {autoRateSpend}% of your total spend ({autoRateCount}% of transactions) sorted automatically without manual tagging.
+                  </p>
                 </div>
               </div>
+              <button
+                onClick={() => setShowPipelineDetails((v) => !v)}
+                className="inline-flex items-center gap-1 self-start rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800 sm:self-center"
+              >
+                {showPipelineDetails ? "Hide details" : "View breakdown"}
+                {showPipelineDetails ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
+              </button>
             </div>
+
+            <div className="mt-4 h-2.5 overflow-hidden rounded-full bg-slate-800">
+              <div
+                className="h-full rounded-full bg-emerald-500 transition-all"
+                style={{ width: `${Math.min(100, autoRateSpend)}%` }}
+              />
+            </div>
+
+            {showPipelineDetails && (
+              <div className="mt-4 grid gap-3 border-t border-slate-800 pt-4 sm:grid-cols-3">
+                <div className="rounded-xl bg-slate-950/60 p-3.5">
+                  <p className="text-[11px] uppercase tracking-wider text-slate-400">
+                    Auto-Sorted (Count)
+                  </p>
+                  <p className="mt-1 text-xl font-bold text-emerald-400 tabular-nums">{autoRateCount}%</p>
+                  <p className="text-xs text-slate-400">
+                    {autoCount} of {nonDup.length} non-transfer rows
+                  </p>
+                </div>
+                <div className="rounded-xl bg-slate-950/60 p-3.5">
+                  <p className="text-[11px] uppercase tracking-wider text-slate-400">
+                    Auto-Sorted (Spend)
+                  </p>
+                  <p className="mt-1 text-xl font-bold text-emerald-400 tabular-nums">{autoRateSpend}%</p>
+                  <p className="text-xs text-slate-400">{formatINR(autoSpendPaise, true)} covered</p>
+                </div>
+                <div className="rounded-xl bg-slate-950/60 p-3.5">
+                  <p className="text-[11px] uppercase tracking-wider text-slate-400">
+                    Correction Rate by Source
+                  </p>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5 text-xs">
+                    {correctionBySource.map((s) => (
+                      <span key={s.method} className="rounded-md bg-slate-900 px-2 py-1 text-slate-300">
+                        <strong className="uppercase">{s.method}</strong>:{" "}
+                        {s.total > 0 ? `${s.rate}% (${s.corrected}/${s.total})` : "—"}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </>
       )}

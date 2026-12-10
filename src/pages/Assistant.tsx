@@ -3,7 +3,6 @@ import { AlertCircle, Bot, Cpu, RotateCcw, Send, Sparkles } from "lucide-react";
 import { settingsRepo } from "../database/repositories";
 import { answerFinancialQuestion } from "../services/ai/assistantQueryEngine";
 import { clearLLMModelCache, initializeLLM } from "../services/ai/llmEngine";
-import { WEBLLM_MODEL_CONFIG } from "../services/ai/prompts";
 import { useAppStore } from "../stores/appStore";
 import type { Category, Transaction } from "../types";
 
@@ -36,7 +35,7 @@ export function Assistant({ transactions, categories }: AssistantProps) {
       id: "welcome",
       role: "assistant",
       content:
-        "Ask about your expenses, top merchants, monthly comparisons, or recurring subscriptions. All financial totals are computed deterministically in TypeScript from IndexedDB — the local LLM never invents numbers.",
+        "Ask about your spending, top merchants, monthly changes, or recurring bills. Every number is calculated directly from your local data.",
     },
   ]);
 
@@ -66,20 +65,21 @@ export function Assistant({ transactions, categories }: AssistantProps) {
   }
 
   return (
-    <div className="flex h-[calc(100vh-11rem)] flex-col gap-4 lg:h-[calc(100vh-5rem)]">
-      {/* Header & WebLLM Status */}
+    <div className="flex h-[calc(100dvh-10.5rem)] flex-col gap-3.5 lg:h-[calc(100dvh-4rem)]">
+      {/* Header & Status */}
       <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/80 p-4">
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
           <div>
             <h2 className="flex items-center gap-2 text-lg font-bold text-slate-50">
               <Bot className="h-5 w-5 text-emerald-400" />
-              Local AI Financial Assistant
+              Spending Assistant
             </h2>
             <p className="text-xs text-slate-400">
-              Model: {WEBLLM_MODEL_CONFIG.modelId} · Status:{" "}
-              <span className={llmStatus === "error" ? "text-rose-300" : "text-slate-200"}>
-                {llmMessage}
-              </span>
+              {llmStatus === "ready"
+                ? "On-device AI phrasing enabled · Instant local calculations"
+                : llmStatus === "error"
+                  ? llmMessage
+                  : "Instant local calculations · Optional AI phrasing available"}
             </p>
           </div>
 
@@ -91,7 +91,7 @@ export function Assistant({ transactions, categories }: AssistantProps) {
                   const t = await settingsRepo.getRouterThresholds();
                   initializeLLM(setLLMProgress, t.llmModelId);
                 }}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/25"
+                className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 Clear Cache & Retry
@@ -104,14 +104,14 @@ export function Assistant({ transactions, categories }: AssistantProps) {
                   initializeLLM(setLLMProgress, t.llmModelId);
                 }}
                 disabled={llmStatus === "downloading" || llmStatus === "checking"}
-                className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
+                className="inline-flex min-h-[38px] shrink-0 items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
               >
                 <Cpu className="h-4 w-4" />
                 {llmStatus === "downloading"
-                  ? `Loading ${Math.round(llmProgress * 100)}%`
+                  ? `Loading AI ${Math.round(llmProgress * 100)}%`
                   : llmStatus === "error"
                     ? "Resume Download"
-                    : "Load Qwen2.5-0.5B (WebGPU)"}
+                    : "Enable Local AI"}
               </button>
             )}
           </div>
@@ -130,22 +130,22 @@ export function Assistant({ transactions, categories }: AssistantProps) {
           <div className="rounded-xl border border-rose-500/30 bg-rose-950/30 p-3 text-xs text-rose-200">
             <div className="flex items-center gap-1.5 font-semibold">
               <AlertCircle className="h-3.5 w-3.5 text-rose-400" />
-              WebLLM Download Log
+              Download Log
             </div>
-            <pre className="mt-1.5 max-h-28 overflow-auto whitespace-pre-wrap break-words font-mono text-[10px] text-rose-100/90">
-              {llmLogs.slice(-8).join("\n")}
+            <pre className="mt-1.5 max-h-24 overflow-auto whitespace-pre-wrap break-words font-mono text-[10px] text-rose-100/90">
+              {llmLogs.slice(-6).join("\n")}
             </pre>
           </div>
         )}
       </div>
 
       {/* Suggested Prompts */}
-      <div className="flex flex-wrap gap-2">
+      <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1 sm:flex-wrap">
         {SUGGESTED_QUESTIONS.map((q) => (
           <button
             key={q}
             onClick={() => askQuestion(q)}
-            className="rounded-full border border-slate-800 bg-slate-900/70 px-3 py-1.5 text-xs text-slate-300 transition hover:border-emerald-500/50 hover:text-emerald-300"
+            className="shrink-0 rounded-full border border-slate-800 bg-slate-900/70 px-3.5 py-1.5 text-xs text-slate-300 transition hover:border-emerald-500/50 hover:text-emerald-300"
           >
             {q}
           </button>
@@ -160,7 +160,7 @@ export function Assistant({ transactions, categories }: AssistantProps) {
             className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}
           >
             <div
-              className={`max-w-xl whitespace-pre-line rounded-2xl px-4 py-3 text-sm ${
+              className={`max-w-[85%] sm:max-w-xl whitespace-pre-line rounded-2xl px-4 py-3 text-sm leading-relaxed ${
                 m.role === "user"
                   ? "bg-emerald-500 text-slate-950 font-medium"
                   : "border border-slate-800 bg-slate-950/90 text-slate-100"
@@ -170,14 +170,14 @@ export function Assistant({ transactions, categories }: AssistantProps) {
               {m.usedLLM && (
                 <div className="mt-1.5 flex items-center gap-1 text-[10px] text-purple-300">
                   <Sparkles className="h-3 w-3" />
-                  Phrased locally by Qwen2.5-0.5B WebGPU
+                  Summarized on-device
                 </div>
               )}
             </div>
           </div>
         ))}
         {isThinking && (
-          <div className="text-xs text-slate-400">Querying local IndexedDB & calculating totals...</div>
+          <div className="text-xs text-slate-400">Calculating from your local transactions...</div>
         )}
       </div>
 
@@ -193,16 +193,16 @@ export function Assistant({ transactions, categories }: AssistantProps) {
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask about spending, merchants, subscriptions, or monthly changes..."
-          className="flex-1 rounded-xl border border-slate-800 bg-slate-900 px-4 py-3 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+          placeholder="Ask about your spending, merchants, or subscriptions..."
+          className="min-h-[46px] flex-1 rounded-xl border border-slate-800 bg-slate-900 px-4 py-3 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
         />
         <button
           type="submit"
           disabled={!input.trim() || isThinking}
-          className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+          className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
         >
           <Send className="h-4 w-4" />
-          Ask
+          <span className="hidden sm:inline">Ask</span>
         </button>
       </form>
     </div>

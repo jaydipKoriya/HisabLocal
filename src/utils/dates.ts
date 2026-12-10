@@ -1,4 +1,63 @@
-import { format, isValid, parse } from "date-fns";
+import {
+  endOfDay,
+  endOfMonth,
+  format,
+  isValid,
+  parse,
+  startOfDay,
+  startOfMonth,
+  subDays,
+  subMonths,
+} from "date-fns";
+
+export type DateFilterPreset =
+  | "all"
+  | "today"
+  | "last_7_days"
+  | "last_30_days"
+  | "this_month"
+  | "last_month"
+  | "custom";
+
+export interface DateRangeBounds {
+  fromMs?: number;
+  toMs?: number;
+}
+
+/**
+ * Resolves a date preset (or custom YYYY-MM-DD bounds) into inclusive local millisecond timestamps.
+ */
+export function getDateRangeForPreset(
+  preset: DateFilterPreset,
+  now: Date = new Date(),
+  customFrom?: string,
+  customTo?: string
+): DateRangeBounds {
+  switch (preset) {
+    case "all":
+      return {};
+    case "today":
+      return { fromMs: startOfDay(now).getTime(), toMs: endOfDay(now).getTime() };
+    case "last_7_days":
+      return { fromMs: startOfDay(subDays(now, 6)).getTime(), toMs: endOfDay(now).getTime() };
+    case "last_30_days":
+      return { fromMs: startOfDay(subDays(now, 29)).getTime(), toMs: endOfDay(now).getTime() };
+    case "this_month":
+      return { fromMs: startOfMonth(now).getTime(), toMs: endOfMonth(now).getTime() };
+    case "last_month": {
+      const prev = subMonths(now, 1);
+      return { fromMs: startOfMonth(prev).getTime(), toMs: endOfMonth(prev).getTime() };
+    }
+    case "custom": {
+      const parsedFrom = customFrom ? parse(customFrom, "yyyy-MM-dd", new Date()) : undefined;
+      const parsedTo = customTo ? parse(customTo, "yyyy-MM-dd", new Date()) : undefined;
+      return {
+        fromMs: parsedFrom && isValid(parsedFrom) ? startOfDay(parsedFrom).getTime() : undefined,
+        toMs: parsedTo && isValid(parsedTo) ? endOfDay(parsedTo).getTime() : undefined,
+      };
+    }
+  }
+}
 
 const DATE_FORMATS = [
   "dd-MM-yyyy",
