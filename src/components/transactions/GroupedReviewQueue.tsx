@@ -13,10 +13,13 @@ import {
   Users,
 } from "lucide-react";
 import {
+  AMBIGUITY_REASON_LABELS,
+} from "../../services/categorization/engine/ambiguity";
+import {
   applyGroupCorrectionAndLearn,
   countMatchingPastTransactions,
 } from "../../services/categorization/engine/learn";
-import type { Category, Transaction } from "../../types";
+import type { AmbiguityReason, Category, Transaction } from "../../types";
 import { getCategoryVisual } from "../../utils/categoryVisuals";
 import { formatINR } from "../../utils/currency";
 import { formatDateShort } from "../../utils/dates";
@@ -30,6 +33,7 @@ interface PayeeGroup {
   totalPaise: number;
   txs: Transaction[];
   suggestions: string[];
+  ambiguityReason?: AmbiguityReason;
   isPeople: boolean;
   recurrenceHint?: string;
 }
@@ -103,13 +107,22 @@ export function GroupedReviewQueue({ transactions, categories }: GroupedReviewQu
         totalPaise: 0,
         txs: [],
         suggestions: [],
+        ambiguityReason: tx.ambiguityReason,
         isPeople: isUntaggedPerson,
       };
 
       existing.totalPaise += tx.amount;
       existing.txs.push(tx);
+      if (tx.ambiguityReason && !existing.ambiguityReason) {
+        existing.ambiguityReason = tx.ambiguityReason;
+      }
       if (tx.suggestion && !existing.suggestions.includes(tx.suggestion)) {
         existing.suggestions.push(tx.suggestion);
+      }
+      for (const alt of tx.alternatives ?? []) {
+        if (alt && !existing.suggestions.includes(alt)) {
+          existing.suggestions.push(alt);
+        }
       }
       if (
         tx.categoryId &&
@@ -284,6 +297,11 @@ export function GroupedReviewQueue({ transactions, categories }: GroupedReviewQu
             <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-200">
               <CalendarClock className="h-3 w-3" />
               {group.recurrenceHint}
+            </span>
+          )}
+          {group.ambiguityReason && (
+            <span className="inline-flex items-center rounded-full border border-slate-700/80 bg-slate-950/80 px-2.5 py-1 text-[11px] text-slate-300">
+              Why asked: {AMBIGUITY_REASON_LABELS[group.ambiguityReason]}
             </span>
           )}
         </div>

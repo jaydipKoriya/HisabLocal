@@ -1,3 +1,5 @@
+import type { AmbiguityReason } from "../../../types";
+
 export interface TxInput {
   payeeName: string;
   vpa?: string;
@@ -18,6 +20,10 @@ export interface Decision {
   status: "auto" | "review";
   /** Best guess shown in the review UI */
   suggestion?: string;
+  /** Up to 2 candidate category IDs for one-tap chips */
+  alternatives?: string[];
+  /** Diagnostic reason why this payee remained ambiguous */
+  ambiguityReason?: AmbiguityReason;
   isPersonalTransfer?: boolean;
   ruleId?: string;
 }

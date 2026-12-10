@@ -34,6 +34,14 @@ export interface ImportBatch {
 export type TransactionType = "debit" | "credit" | "transfer" | "refund";
 export type PaymentMode = "UPI" | "IMPS" | "NEFT" | "RTGS" | "CARD" | "ATM" | "CASH" | "OTHER";
 export type ClassificationSource = "rule" | "knn" | "llm" | "mcc" | "manual" | "unknown";
+export type AmbiguityReason =
+  | "person_payment"
+  | "generic_gateway"
+  | "multi_purpose_merchant"
+  | "truncated_name"
+  | "layer_disagreement"
+  | "overlapping_categories"
+  | "unseen_merchant";
 
 /**
  * Core Transaction entity.
@@ -64,6 +72,8 @@ export interface Transaction {
   classificationSource?: ClassificationSource;
   confidence?: number;
   suggestion?: string;
+  alternatives?: string[];
+  ambiguityReason?: AmbiguityReason;
   needsReview?: boolean;
   fingerprintHash?: string;
   mcc?: string;
@@ -214,6 +224,8 @@ export interface ClassifiedTransaction extends NormalizedTransaction {
   classificationSource: ClassificationSource;
   confidence: number;
   suggestion?: string;
+  alternatives?: string[];
+  ambiguityReason?: AmbiguityReason;
   needsReview: boolean;
   ruleId?: string;
   llmReason?: string;

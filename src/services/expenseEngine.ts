@@ -341,6 +341,8 @@ export class LocalExpenseEngine implements ExpenseEngine {
         classificationSource: tx.classificationSource,
         confidence: tx.confidence,
         suggestion: tx.suggestion,
+        alternatives: tx.alternatives,
+        ambiguityReason: tx.ambiguityReason,
         needsReview: tx.needsReview,
         fingerprintHash: tx.fingerprintHash,
         mcc: tx.mcc,

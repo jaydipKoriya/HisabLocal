@@ -3,6 +3,12 @@ import { settingsRepo } from "../../../database/repositories";
 import type { Category, MerchantRule, RouterThresholds } from "../../../types";
 import { embedTexts } from "../../ai/embeddingClient";
 import { classifySingleWithLlmFallback, isLlmFallbackAvailable } from "../../ai/llmFallback";
+import {
+  applyTaxonomicTieBreak,
+  classifyAmbiguityReason,
+  detectPersonSignal,
+  getMultiPurposeSuggestions,
+} from "./ambiguity";
 import { matchBankCodeRule, matchKeywordDictionary, matchMccHook } from "./bankCodeRules";
 import { loadIndex, predictKnnFromExamples } from "./knn";
 import { embeddingText, groupingKey, isMeaningfulEmbeddingText } from "./text";
@@ -99,11 +105,18 @@ export async function classifyBatchWithRouter(
   });
 
   const decisionsByKey = new Map<string, Decision>();
-  const keysNeedingEmbedding: Array<{ key: string; tx: RoutableTx; text: string; weakSuggestion?: string }> = [];
+  const keysNeedingEmbedding: Array<{
+    key: string;
+    tx: RoutableTx;
+    text: string;
+    weakSuggestions: string[];
+  }> = [];
+
+  const userOnlyRules = rules.filter((r) => r.source === "user_correction");
 
   for (const [key, tx] of keyToRepresentative.entries()) {
-    // Layer 0 / P2A personal transfer -> skip kNN and LLM
-    if (tx.isTransfer) {
+    // Layer 0: Own-account transfers -> skip kNN and LLM
+    if (tx.isTransfer && !tx.isP2P) {
       decisionsByKey.set(key, {
         categoryId: "other",
         source: "rule",
@@ -114,13 +127,30 @@ export async function classifyBatchWithRouter(
       continue;
     }
 
-    if (tx.isP2P) {
+    // User-created rules always run BEFORE person/P2P routing so once a regular person
+    // (milkman, maid, tutor) is tagged, future payments are automatic.
+    const userRuleHit = matchMerchantRuleExactAndPayee(tx, userOnlyRules);
+    if (userRuleHit) {
+      decisionsByKey.set(key, {
+        categoryId: userRuleHit.categoryId,
+        source: "rule",
+        confidence: 1,
+        status: "auto",
+        ruleId: userRuleHit.id,
+      });
+      continue;
+    }
+
+    // Explicit `isPerson` signal (P2A/P2P marker or numeric/masked VPA + person-style name)
+    const personSignal = detectPersonSignal(tx);
+    if (personSignal.isPerson) {
       decisionsByKey.set(key, {
         categoryId: "other",
         source: "rule",
         confidence: 1,
         status: "auto",
         isPersonalTransfer: true,
+        ambiguityReason: "person_payment",
       });
       continue;
     }
@@ -171,6 +201,11 @@ export async function classifyBatchWithRouter(
       continue;
     }
 
+    const multiPurposeCandidates = getMultiPurposeSuggestions(tx) ?? [];
+    const weakSuggestions = Array.from(
+      new Set([...(kwHit.weakSuggestion ? [kwHit.weakSuggestion] : []), ...multiPurposeCandidates])
+    ).slice(0, 2);
+
     // Short / digit-only embedding text -> straight to review (Section 19)
     const embText = embeddingText(tx);
     if (!isMeaningfulEmbeddingText(embText)) {
@@ -178,7 +213,13 @@ export async function classifyBatchWithRouter(
         source: "none",
         confidence: 0,
         status: "review",
-        suggestion: kwHit.weakSuggestion,
+        suggestion: weakSuggestions[0],
+        alternatives: weakSuggestions,
+        ambiguityReason: classifyAmbiguityReason({
+          tx,
+          embText,
+          candidates: weakSuggestions,
+        }),
       });
       continue;
     }
@@ -187,7 +228,7 @@ export async function classifyBatchWithRouter(
       key,
       tx,
       text: embText,
-      weakSuggestion: kwHit.weakSuggestion,
+      weakSuggestions,
     });
   }
 
@@ -206,7 +247,13 @@ export async function classifyBatchWithRouter(
           source: "none",
           confidence: 0,
           status: "review",
-          suggestion: item.weakSuggestion,
+          suggestion: item.weakSuggestions[0],
+          alternatives: item.weakSuggestions,
+          ambiguityReason: classifyAmbiguityReason({
+            tx: item.tx,
+            embText: item.text,
+            candidates: item.weakSuggestions,
+          }),
         });
         continue;
       }
@@ -217,21 +264,40 @@ export async function classifyBatchWithRouter(
           source: "none",
           confidence: 0,
           status: "review",
-          suggestion: item.weakSuggestion,
+          suggestion: item.weakSuggestions[0],
+          alternatives: item.weakSuggestions,
+          ambiguityReason: classifyAmbiguityReason({
+            tx: item.tx,
+            embText: item.text,
+            candidates: item.weakSuggestions,
+          }),
         });
         continue;
       }
 
       // Layer 6: Auto-accept kNN if score and bestSim both clear thresholds
       if (knn.score >= thresholds.knnAutoScore && knn.bestSim >= thresholds.knnAutoSim) {
+        const resolvedCategory =
+          applyTaxonomicTieBreak(item.tx, knn.topCategoryId, knn.runnerUpCategoryId) ??
+          knn.topCategoryId;
         decisionsByKey.set(item.key, {
-          categoryId: knn.topCategoryId,
+          categoryId: resolvedCategory,
           source: "knn",
           confidence: knn.score,
           status: "auto",
         });
         continue;
       }
+
+      const knnCandidates = Array.from(
+        new Set(
+          [
+            knn.score >= thresholds.knnSuggest ? knn.topCategoryId : undefined,
+            knn.runnerUpCategoryId,
+            ...item.weakSuggestions,
+          ].filter((c): c is string => Boolean(c))
+        )
+      ).slice(0, 2);
 
       // Layer 7: LLM fallback (1 tx per request with 5 retrieved neighbors)
       if (options.useLLM && isLlmFallbackAvailable()) {
@@ -257,29 +323,52 @@ export async function classifyBatchWithRouter(
           continue;
         }
 
-        // Disagreed or weak -> review with LLM answer (or kNN suggestion) as suggestion
-        const fallbackSuggestion =
-          llmRes && llmRes.categoryId !== "other"
-            ? llmRes.categoryId
-            : knn.score >= thresholds.knnSuggest
-              ? knn.topCategoryId
-              : item.weakSuggestion;
+        // Disagreement is a signal: treat as ambiguity and keep top-2 candidates as chips
+        const llmCandidate =
+          llmRes && llmRes.categoryId !== "other" ? llmRes.categoryId : undefined;
+        const combinedCandidates = Array.from(
+          new Set([llmCandidate, ...knnCandidates].filter((c): c is string => Boolean(c)))
+        ).slice(0, 2);
+        const disagreed = Boolean(llmCandidate && llmCandidate !== knn.topCategoryId);
+        const tiedPrimary = applyTaxonomicTieBreak(
+          item.tx,
+          combinedCandidates[0],
+          combinedCandidates[1]
+        );
 
         decisionsByKey.set(item.key, {
           source: "none",
           confidence: knn.score,
           status: "review",
-          suggestion: fallbackSuggestion,
+          suggestion: tiedPrimary ?? combinedCandidates[0],
+          alternatives: combinedCandidates,
+          ambiguityReason: classifyAmbiguityReason({
+            tx: item.tx,
+            embText: item.text,
+            candidates: combinedCandidates,
+            disagreed,
+          }),
         });
         continue;
       }
 
-      // Layer 8: Review (show kNN suggestion only if >= knnSuggest)
+      // Layer 8: Review (show top-2 candidates as suggestions)
+      const tiedPrimary = applyTaxonomicTieBreak(
+        item.tx,
+        knnCandidates[0],
+        knnCandidates[1]
+      );
       decisionsByKey.set(item.key, {
         source: "none",
         confidence: knn.score,
         status: "review",
-        suggestion: knn.score >= thresholds.knnSuggest ? knn.topCategoryId : item.weakSuggestion,
+        suggestion: tiedPrimary ?? knnCandidates[0],
+        alternatives: knnCandidates,
+        ambiguityReason: classifyAmbiguityReason({
+          tx: item.tx,
+          embText: item.text,
+          candidates: knnCandidates,
+        }),
       });
     }
   } else {
@@ -289,7 +378,13 @@ export async function classifyBatchWithRouter(
         source: "none",
         confidence: 0,
         status: "review",
-        suggestion: item.weakSuggestion,
+        suggestion: item.weakSuggestions[0],
+        alternatives: item.weakSuggestions,
+        ambiguityReason: classifyAmbiguityReason({
+          tx: item.tx,
+          embText: item.text,
+          candidates: item.weakSuggestions,
+        }),
       });
     }
   }

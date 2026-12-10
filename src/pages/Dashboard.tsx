@@ -32,6 +32,7 @@ import {
   computeMonthlyTrends,
   computeTopMerchants,
 } from "../services/analytics/spendingAnalytics";
+import { summarizeAmbiguityBySpend } from "../services/categorization/engine/ambiguity";
 import { useAppStore } from "../stores/appStore";
 import type { Category, ClassificationLog, Transaction } from "../types";
 import { formatINR, paiseToRupees } from "../utils/currency";
@@ -107,6 +108,11 @@ export function Dashboard({ transactions, categories, classificationLogs = [] }:
       rate: logs.length > 0 ? Math.round((corrected / logs.length) * 100) : 0,
     };
   });
+
+  const ambiguityBySpend = useMemo(
+    () => summarizeAmbiguityBySpend(transactions),
+    [transactions]
+  );
 
   return (
     <div className="space-y-6">
@@ -421,36 +427,67 @@ export function Dashboard({ transactions, categories, classificationLogs = [] }:
             </div>
 
             {showPipelineDetails && (
-              <div className="mt-4 grid gap-3 border-t border-slate-800 pt-4 sm:grid-cols-3">
-                <div className="rounded-xl bg-slate-950/60 p-3.5">
-                  <p className="text-[11px] uppercase tracking-wider text-slate-400">
-                    Auto-Sorted (Count)
-                  </p>
-                  <p className="mt-1 text-xl font-bold text-emerald-400 tabular-nums">{autoRateCount}%</p>
-                  <p className="text-xs text-slate-400">
-                    {autoCount} of {nonDup.length} non-transfer rows
-                  </p>
-                </div>
-                <div className="rounded-xl bg-slate-950/60 p-3.5">
-                  <p className="text-[11px] uppercase tracking-wider text-slate-400">
-                    Auto-Sorted (Spend)
-                  </p>
-                  <p className="mt-1 text-xl font-bold text-emerald-400 tabular-nums">{autoRateSpend}%</p>
-                  <p className="text-xs text-slate-400">{formatINR(autoSpendPaise, true)} covered</p>
-                </div>
-                <div className="rounded-xl bg-slate-950/60 p-3.5">
-                  <p className="text-[11px] uppercase tracking-wider text-slate-400">
-                    Correction Rate by Source
-                  </p>
-                  <div className="mt-1.5 flex flex-wrap gap-1.5 text-xs">
-                    {correctionBySource.map((s) => (
-                      <span key={s.method} className="rounded-md bg-slate-900 px-2 py-1 text-slate-300">
-                        <strong className="uppercase">{s.method}</strong>:{" "}
-                        {s.total > 0 ? `${s.rate}% (${s.corrected}/${s.total})` : "—"}
-                      </span>
-                    ))}
+              <div className="mt-4 space-y-4 border-t border-slate-800 pt-4">
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="rounded-xl bg-slate-950/60 p-3.5">
+                    <p className="text-[11px] uppercase tracking-wider text-slate-400">
+                      Auto-Sorted (Count)
+                    </p>
+                    <p className="mt-1 text-xl font-bold text-emerald-400 tabular-nums">{autoRateCount}%</p>
+                    <p className="text-xs text-slate-400">
+                      {autoCount} of {nonDup.length} non-transfer rows
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-slate-950/60 p-3.5">
+                    <p className="text-[11px] uppercase tracking-wider text-slate-400">
+                      Auto-Sorted (Spend)
+                    </p>
+                    <p className="mt-1 text-xl font-bold text-emerald-400 tabular-nums">{autoRateSpend}%</p>
+                    <p className="text-xs text-slate-400">{formatINR(autoSpendPaise, true)} covered</p>
+                  </div>
+                  <div className="rounded-xl bg-slate-950/60 p-3.5">
+                    <p className="text-[11px] uppercase tracking-wider text-slate-400">
+                      Correction Rate by Source
+                    </p>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5 text-xs">
+                      {correctionBySource.map((s) => (
+                        <span key={s.method} className="rounded-md bg-slate-900 px-2 py-1 text-slate-300">
+                          <strong className="uppercase">{s.method}</strong>:{" "}
+                          {s.total > 0 ? `${s.rate}% (${s.corrected}/${s.total})` : "—"}
+                        </span>
+                      ))}
+                    </div>
                   </div>
                 </div>
+
+                {ambiguityBySpend.length > 0 && (
+                  <div className="rounded-xl bg-slate-950/60 p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] uppercase tracking-wider text-slate-400">
+                        Unclear Spend by Cause (Ranked by Spend)
+                      </p>
+                      <span className="text-[11px] text-slate-500">Focus on the largest slice first</span>
+                    </div>
+                    <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
+                      {ambiguityBySpend.map((item) => (
+                        <div
+                          key={item.reason}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-900/70 px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-slate-200">{item.label}</p>
+                            <p className="text-[11px] text-slate-400">
+                              {item.count} {item.count === 1 ? "row" : "rows"}
+                            </p>
+                          </div>
+                          <span className="shrink-0 font-semibold text-amber-300 tabular-nums">
+                            {formatINR(item.totalPaise, true)} ({item.sharePercent}%)
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>

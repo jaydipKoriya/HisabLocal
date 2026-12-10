@@ -65,7 +65,9 @@ export async function categorizeTransactions(
   return transactions.map((tx, idx) => {
     const decision = decisions[idx];
     const matchedRule = decision.ruleId ? ruleMap.get(decision.ruleId) : undefined;
-    const isTransfer = tx.isTransfer || Boolean(decision.isPersonalTransfer);
+    const isPersonalTransfer = Boolean(decision.isPersonalTransfer);
+    const isTransfer = tx.isTransfer || isPersonalTransfer;
+    const isP2P = Boolean(tx.isP2P || decision.ambiguityReason === "person_payment");
 
     const merchantName =
       matchedRule?.merchantName ??
@@ -84,11 +86,14 @@ export async function categorizeTransactions(
       ...tx,
       type: isTransfer ? "transfer" : tx.type,
       isTransfer,
+      isP2P,
       merchantName,
       categoryId,
       classificationSource,
       confidence: decision.confidence,
       suggestion: decision.suggestion,
+      alternatives: decision.alternatives,
+      ambiguityReason: decision.ambiguityReason,
       needsReview: isTransfer ? false : decision.status === "review",
       ruleId: decision.ruleId,
     };

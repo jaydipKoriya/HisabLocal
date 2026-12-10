@@ -223,15 +223,19 @@ export async function applyGroupCorrectionAndLearn(params: {
         classificationSource: "manual",
         confidence: 1,
         needsReview: false,
+        ambiguityReason: undefined,
         updatedAt: now,
       });
     } else {
       await database.transactions.update(tx.id, {
+        type: tx.isP2P ? (tx.amount > 0 && tx.type === "credit" ? "credit" : "debit") : tx.type,
+        isTransfer: false,
         categoryId: newCategoryId,
         merchantName: derivedName,
         classificationSource: "manual",
         confidence: 1,
         needsReview: false,
+        ambiguityReason: undefined,
         updatedAt: now,
       });
     }
