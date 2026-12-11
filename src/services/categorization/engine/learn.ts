@@ -1,9 +1,16 @@
 import { db, ensureDatabaseSeeded, type ExpenseTrackerDB } from "../../../database/db";
-import { classificationLogRepo, merchantRuleRepo, settingsRepo } from "../../../database/repositories";
+import {
+  classificationLogRepo,
+  merchantRuleRepo,
+  monthlyRollupRepo,
+  settingsRepo,
+} from "../../../database/repositories";
 import { SEED_MERCHANTS, type SeedMerchantEntry } from "../../../database/seedMerchantsData";
 import type { LabeledExample, MerchantRule, Transaction } from "../../../types";
 import { generateId } from "../../../utils/crypto";
 import { embedSingle, embedTexts } from "../../ai/embeddingClient";
+import { invalidateOverviewCache } from "../../analytics/overviewAnalytics";
+import { getEffectiveYearMonth } from "../../analytics/transactionRules";
 import { invalidateIndex } from "./knn";
 import { embeddingText, isMeaningfulEmbeddingText } from "./text";
 import type { TxInput } from "./types";
@@ -218,7 +225,7 @@ export async function applyGroupCorrectionAndLearn(params: {
       await database.transactions.update(tx.id, {
         type: "transfer",
         isTransfer: true,
-        categoryId: "other",
+        categoryId: "personal_transfer",
         merchantName: derivedName,
         classificationSource: "manual",
         confidence: 1,
@@ -245,7 +252,7 @@ export async function applyGroupCorrectionAndLearn(params: {
         transactionId: tx.id,
         method,
         predictedCategoryId: prevCat,
-        finalCategoryId: params.markAsPersonalTransfer ? "other" : newCategoryId,
+        finalCategoryId: params.markAsPersonalTransfer ? "personal_transfer" : newCategoryId,
         confidence: tx.confidence,
         wasCorrected: prevCat !== newCategoryId,
       },
@@ -290,7 +297,7 @@ export async function applyGroupCorrectionAndLearn(params: {
         await database.transactions.update(pastId, {
           type: "transfer",
           isTransfer: true,
-          categoryId: "other",
+          categoryId: "personal_transfer",
           merchantName: derivedName,
           classificationSource: "manual",
           confidence: 1,
@@ -310,6 +317,16 @@ export async function applyGroupCorrectionAndLearn(params: {
       reappliedCount++;
     }
   }
+
+  const affectedMonths = new Set<string>(transactions.map((t) => getEffectiveYearMonth(t)));
+  if (params.reapplyToPastIds?.length) {
+    const pastRows = await database.transactions.bulkGet(params.reapplyToPastIds);
+    for (const r of pastRows) {
+      if (r) affectedMonths.add(getEffectiveYearMonth(r));
+    }
+  }
+  for (const ym of affectedMonths) invalidateOverviewCache(ym);
+  await monthlyRollupRepo.recomputeMonths(Array.from(affectedMonths), database);
 
   return { ruleCreated, exampleLearned, updatedCount, reappliedCount };
 }

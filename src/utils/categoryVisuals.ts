@@ -1,11 +1,13 @@
 import type { ComponentType } from "react";
 import {
+  ArrowLeftRight,
   Briefcase,
   Car,
   CircleDot,
   Film,
   GraduationCap,
   HeartPulse,
+  HelpCircle,
   Home,
   Landmark,
   Laptop,
@@ -99,6 +101,18 @@ const VISUAL_BY_CATEGORY_ID: Record<string, CategoryVisual> = {
     badgeClass: "bg-slate-500/20 text-slate-300 border-slate-500/30",
     dotClass: "bg-slate-400",
     shortLabel: "Fees",
+  },
+  uncategorized: {
+    Icon: HelpCircle,
+    badgeClass: "bg-amber-500/15 text-amber-300 border-amber-500/30",
+    dotClass: "bg-amber-400",
+    shortLabel: "Uncat",
+  },
+  personal_transfer: {
+    Icon: ArrowLeftRight,
+    badgeClass: "bg-sky-500/15 text-sky-300 border-sky-500/25",
+    dotClass: "bg-sky-400",
+    shortLabel: "Transfer",
   },
   salary: {
     Icon: Briefcase,

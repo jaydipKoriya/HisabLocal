@@ -8,6 +8,8 @@ import type {
   ImportProfile,
   LabeledExample,
   MerchantRule,
+  MonthlyRollup,
+  RecurringSeries,
   SettingRecord,
   Transaction,
 } from "../../types";
@@ -36,6 +38,8 @@ export interface BackupPayload {
     importProfiles: ImportProfile[];
     labeledExamples?: SerializedLabeledExample[];
     settings?: SettingRecord[];
+    recurringSeries?: RecurringSeries[];
+    monthlyRollups?: MonthlyRollup[];
   };
 }
 
@@ -103,6 +107,8 @@ export async function exportDatabasePayload(database: ExpenseTrackerDB = db): Pr
     importProfiles,
     labeledExamplesRaw,
     settings,
+    recurringSeries,
+    monthlyRollups,
   ] = await Promise.all([
     database.bankAccounts.toArray(),
     database.importBatches.toArray(),
@@ -114,6 +120,8 @@ export async function exportDatabasePayload(database: ExpenseTrackerDB = db): Pr
     database.importProfiles.toArray(),
     database.labeledExamples.toArray(),
     database.settings.toArray(),
+    database.recurringSeries.toArray(),
+    database.monthlyRollups.toArray(),
   ]);
 
   const labeledExamples: SerializedLabeledExample[] = labeledExamplesRaw.map((ex) => ({
@@ -140,6 +148,8 @@ export async function exportDatabasePayload(database: ExpenseTrackerDB = db): Pr
       importProfiles,
       labeledExamples,
       settings,
+      recurringSeries,
+      monthlyRollups,
     },
   };
 }
@@ -223,6 +233,8 @@ export async function restoreFromBackupContent(
       database.importProfiles,
       database.labeledExamples,
       database.settings,
+      database.recurringSeries,
+      database.monthlyRollups,
     ],
     async () => {
       await Promise.all([
@@ -236,6 +248,8 @@ export async function restoreFromBackupContent(
         database.importProfiles.clear(),
         database.labeledExamples.clear(),
         database.settings.clear(),
+        database.recurringSeries.clear(),
+        database.monthlyRollups.clear(),
       ]);
 
       const restoredExamples: LabeledExample[] = (payload.data.labeledExamples ?? []).map((ex) => ({
@@ -259,6 +273,8 @@ export async function restoreFromBackupContent(
         database.importProfiles.bulkPut(payload.data.importProfiles ?? []),
         database.labeledExamples.bulkPut(restoredExamples),
         database.settings.bulkPut(payload.data.settings ?? []),
+        database.recurringSeries.bulkPut(payload.data.recurringSeries ?? []),
+        database.monthlyRollups.bulkPut(payload.data.monthlyRollups ?? []),
       ]);
     }
   );

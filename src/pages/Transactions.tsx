@@ -5,17 +5,20 @@ import {
   ChevronDown,
   ChevronUp,
   Layers,
+  Link2,
   List,
   Search,
   Sparkles,
   Tag,
+  Undo2,
   X,
 } from "lucide-react";
-import { CategoryBadge, CategoryIconBox, CategoryPickerGrid } from "../components/common/CategoryBadge";
+import { CategoryBadge, CategoryIconBox } from "../components/common/CategoryBadge";
 import { EmptyState } from "../components/common/EmptyState";
+import { EditTransactionModal } from "../components/transactions/EditTransactionModal";
 import { GroupedReviewQueue } from "../components/transactions/GroupedReviewQueue";
 import { TopPayeesOnboarding } from "../components/transactions/TopPayeesOnboarding";
-import { learnFromUserCorrection } from "../services/categorization/categoryEngine";
+import { unlinkMergedManualTransaction } from "../services/manual/manualTransactionService";
 import type { BankAccount, Category, Transaction } from "../types";
 import { formatINR } from "../utils/currency";
 import { formatDateShort, getDateRangeForPreset, type DateFilterPreset } from "../utils/dates";
@@ -44,13 +47,22 @@ export function Transactions({ transactions, accounts, categories }: Transaction
   const reviewCount = useMemo(
     () =>
       transactions.filter(
-        (t) => !t.isDuplicate && (t.needsReview || (t.isP2P && t.classificationSource !== "manual"))
+        (t) =>
+          !t.isDuplicate &&
+          !t.mergedIntoId &&
+          (t.needsReview || (t.isP2P && t.classificationSource !== "manual"))
       ).length,
+    [transactions]
+  );
+
+  const mergedManualRows = useMemo(
+    () => transactions.filter((t) => Boolean(t.mergedIntoId) && !t.isDuplicate),
     [transactions]
   );
 
   const [tab, setTab] = useState<"review" | "all">(reviewCount > 0 ? "review" : "all");
   const [showTop30, setShowTop30] = useState(false);
+  const [showMergedManual, setShowMergedManual] = useState(false);
   const [search, setSearch] = useState("");
   const [accountFilter, setAccountFilter] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
@@ -62,19 +74,13 @@ export function Transactions({ transactions, accounts, categories }: Transaction
 
   // Edit bottom-sheet state
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
-  const [editCategoryId, setEditCategoryId] = useState("other");
-  const [editCatTab, setEditCatTab] = useState<"expense" | "income">("expense");
-  const [editMerchantName, setEditMerchantName] = useState("");
-  const [editPattern, setEditPattern] = useState("");
-  const [reclassifyHistory, setReclassifyHistory] = useState(true);
-  const [showAdvancedRule, setShowAdvancedRule] = useState(false);
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
 
   const accountMap = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
   const categoryMap = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
 
   const nonDupCount = useMemo(
-    () => transactions.filter((t) => !t.isDuplicate).length,
+    () => transactions.filter((t) => !t.isDuplicate && !t.mergedIntoId).length,
     [transactions]
   );
 
@@ -86,7 +92,7 @@ export function Transactions({ transactions, accounts, categories }: Transaction
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return transactions.filter((tx) => {
-      if (tx.isDuplicate) return false;
+      if (tx.isDuplicate || tx.mergedIntoId) return false;
       if (dateBounds.fromMs !== undefined && tx.transactionDate < dateBounds.fromMs) return false;
       if (dateBounds.toMs !== undefined && tx.transactionDate > dateBounds.toMs) return false;
       if (accountFilter !== "all" && tx.accountId !== accountFilter) return false;
@@ -104,7 +110,8 @@ export function Transactions({ transactions, accounts, categories }: Transaction
         const matchMerchant = tx.merchantName?.toLowerCase().includes(q);
         const matchVpa = tx.vpa?.toLowerCase().includes(q);
         const matchRef = tx.referenceNumber?.toLowerCase().includes(q);
-        if (!matchDesc && !matchMerchant && !matchVpa && !matchRef) return false;
+        const matchNote = tx.note?.toLowerCase().includes(q);
+        if (!matchDesc && !matchMerchant && !matchVpa && !matchRef && !matchNote) return false;
       }
       return true;
     });
@@ -129,34 +136,7 @@ export function Transactions({ transactions, accounts, categories }: Transaction
   }
 
   function openEditor(tx: Transaction) {
-    const catId = tx.categoryId ?? (tx.type === "credit" ? "other_income" : "other");
-    const catObj = categoryMap.get(catId);
     setEditingTx(tx);
-    setEditCategoryId(catId);
-    setEditCatTab(catObj?.type ?? (tx.type === "credit" || tx.type === "refund" ? "income" : "expense"));
-    setEditMerchantName(tx.merchantName || tx.payeeName || "");
-    setEditPattern((tx.merchantName || tx.payeeName || tx.description).toUpperCase().slice(0, 40));
-    setReclassifyHistory(true);
-    setShowAdvancedRule(false);
-  }
-
-  async function handleSaveCorrection() {
-    if (!editingTx) return;
-    const res = await learnFromUserCorrection({
-      transaction: editingTx,
-      newCategoryId: editCategoryId,
-      merchantName: editMerchantName,
-      merchantPattern: editPattern,
-      reclassifyMatching: reclassifyHistory,
-    });
-    const catLabel = categoryMap.get(editCategoryId)?.name ?? editCategoryId;
-    setEditingTx(null);
-    setFeedbackBanner(
-      res.reclassifiedCount > 0
-        ? `Saved "${catLabel}" and updated ${res.reclassifiedCount} matching past payment(s).`
-        : `Saved "${catLabel}" for ${editMerchantName || "this merchant"}.`
-    );
-    setTimeout(() => setFeedbackBanner(null), 5000);
   }
 
   const shownRows = filtered.slice(0, visibleLimit);
@@ -448,6 +428,11 @@ export function Transactions({ transactions, accounts, categories }: Transaction
                                 Check
                               </span>
                             )}
+                            {tx.source === "manual" && (
+                              <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                                Manual
+                              </span>
+                            )}
                           </div>
                           <p className="mt-0.5 truncate text-xs text-slate-400">
                             {formatDateShort(tx.transactionDate)} ·{" "}
@@ -514,6 +499,11 @@ export function Transactions({ transactions, accounts, categories }: Transaction
                                     Review
                                   </span>
                                 )}
+                                {tx.source === "manual" && (
+                                  <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                                    Manual
+                                  </span>
+                                )}
                                 {tx.isTransfer && (
                                   <span className="rounded-md bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
                                     Transfer
@@ -567,6 +557,59 @@ export function Transactions({ transactions, accounts, categories }: Transaction
                   </button>
                 </div>
               )}
+
+              {/* Restorable Merged Manual Entries (Section 5.5) */}
+              {mergedManualRows.length > 0 && (
+                <div className="rounded-2xl border border-slate-800/80 bg-slate-900/50 p-3.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowMergedManual((v) => !v)}
+                    className="flex w-full items-center justify-between text-xs font-medium text-slate-300"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Link2 className="h-3.5 w-3.5 text-sky-400" />
+                      Linked manual entries ({mergedManualRows.length} hidden from totals)
+                    </span>
+                    {showMergedManual ? (
+                      <ChevronUp className="h-4 w-4 text-slate-400" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4 text-slate-400" />
+                    )}
+                  </button>
+
+                  {showMergedManual && (
+                    <div className="mt-3 space-y-2 border-t border-slate-800 pt-3">
+                      {mergedManualRows.map((m) => (
+                        <div
+                          key={m.id}
+                          className="flex items-center justify-between gap-2 rounded-xl bg-slate-950/70 px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-slate-200">
+                              {m.merchantName || m.note || m.description}
+                            </p>
+                            <p className="text-[11px] text-slate-400">
+                              {formatDateShort(m.transactionDate)} · {formatINR(m.amount)}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await unlinkMergedManualTransaction(m.id);
+                              setFeedbackBanner("Unlinked manual entry and restored it to activity.");
+                              setTimeout(() => setFeedbackBanner(null), 4000);
+                            }}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                          >
+                            <Undo2 className="h-3 w-3" />
+                            Undo Link
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
         </>
@@ -581,140 +624,16 @@ export function Transactions({ transactions, accounts, categories }: Transaction
         />
       )}
 
-      {/* Mobile Bottom Sheet / Desktop Modal for Editing Transaction */}
-      {editingTx && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/80 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-          onClick={() => setEditingTx(null)}
-        >
-          <div
-            className="flex max-h-[90vh] w-full max-w-lg flex-col rounded-t-3xl border border-slate-800 bg-slate-900 shadow-2xl sm:rounded-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between border-b border-slate-800 p-4 sm:p-5">
-              <div>
-                <h3 className="text-base font-bold text-slate-50">Edit Transaction</h3>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  {formatINR(editingTx.amount)} · {editingTx.paymentMode ?? "Payment"} ·{" "}
-                  {formatDateShort(editingTx.transactionDate)}
-                </p>
-              </div>
-              <button
-                onClick={() => setEditingTx(null)}
-                aria-label="Close"
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
-              <div className="rounded-xl border border-slate-800/80 bg-slate-950/80 p-3 text-xs text-slate-400 break-all">
-                {editingTx.description}
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-300">Merchant / Payee Name</label>
-                <input
-                  type="text"
-                  value={editMerchantName}
-                  onChange={(e) => setEditMerchantName(e.target.value)}
-                  placeholder="e.g. Rajesh Medical Store"
-                  className="mt-1.5 min-h-[42px] w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-medium text-slate-300">Category</label>
-                  <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setEditCatTab("expense")}
-                      className={`rounded-md px-2.5 py-1 font-medium ${
-                        editCatTab === "expense" ? "bg-slate-800 text-slate-100" : "text-slate-400"
-                      }`}
-                    >
-                      Expenses
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEditCatTab("income")}
-                      className={`rounded-md px-2.5 py-1 font-medium ${
-                        editCatTab === "income" ? "bg-slate-800 text-slate-100" : "text-slate-400"
-                      }`}
-                    >
-                      Income
-                    </button>
-                  </div>
-                </div>
-
-                <CategoryPickerGrid
-                  categories={categories}
-                  selectedId={editCategoryId}
-                  onSelect={setEditCategoryId}
-                  filterType={editCatTab}
-                />
-              </div>
-
-              <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-800 bg-slate-950/50 p-3 text-xs text-slate-200">
-                <input
-                  type="checkbox"
-                  checked={reclassifyHistory}
-                  onChange={(e) => setReclassifyHistory(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-700 bg-slate-950 text-emerald-500"
-                />
-                <span>Remember for future payments & update matching past transactions</span>
-              </label>
-
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setShowAdvancedRule((v) => !v)}
-                  className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-slate-200"
-                >
-                  {showAdvancedRule ? "Hide" : "Show"} advanced matching pattern
-                  {showAdvancedRule ? (
-                    <ChevronUp className="h-3.5 w-3.5" />
-                  ) : (
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  )}
-                </button>
-                {showAdvancedRule && (
-                  <div className="mt-2">
-                    <input
-                      type="text"
-                      value={editPattern}
-                      onChange={(e) => setEditPattern(e.target.value)}
-                      className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-xs uppercase text-slate-200 focus:border-emerald-500 focus:outline-none"
-                    />
-                    <p className="mt-1 text-[11px] text-slate-500">
-                      {editingTx.vpa
-                        ? `Also matches UPI ID: ${editingTx.vpa}`
-                        : "Matches transactions containing this text."}
-                    </p>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="flex gap-2 border-t border-slate-800 p-4 pb-safe">
-              <button
-                onClick={() => setEditingTx(null)}
-                className="min-h-[44px] flex-1 rounded-xl border border-slate-700 px-4 py-2 text-sm font-medium text-slate-300 hover:bg-slate-800"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleSaveCorrection}
-                className="min-h-[44px] flex-[2] rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400"
-              >
-                Save Changes
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <EditTransactionModal
+        transaction={editingTx}
+        accounts={accounts}
+        categories={categories}
+        onClose={() => setEditingTx(null)}
+        onSaved={(msg) => {
+          setFeedbackBanner(msg);
+          setTimeout(() => setFeedbackBanner(null), 5000);
+        }}
+      />
     </div>
   );
 }

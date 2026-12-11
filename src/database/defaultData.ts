@@ -14,6 +14,8 @@ export const DEFAULT_CATEGORIES: Category[] = [
   { id: "investments", name: "Investments", type: "expense", hint: "Mutual funds, SIP, stocks, PPF, NPS, gold savings", icon: "trending-up", isDefault: true },
   { id: "financial_charges", name: "Financial Charges", type: "expense", hint: "Bank fees, GST, annual card fee, SMS/ATM charges, late fees", icon: "percent", isDefault: true },
   { id: "other", name: "Other", type: "expense", hint: "Uncertain or miscellaneous expenses that do not fit elsewhere", icon: "circle-dot", isDefault: true },
+  { id: "uncategorized", name: "Uncategorized", type: "expense", hint: "Transactions awaiting categorization", icon: "help-circle", isDefault: true, isSystem: true },
+  { id: "personal_transfer", name: "Personal Transfer", type: "expense", hint: "Transfers to people or own accounts until tagged", icon: "arrow-left-right", isDefault: true, isSystem: true },
   { id: "salary", name: "Salary", type: "income", hint: "Monthly employer salary, payroll, bonus", icon: "briefcase", isDefault: true },
   { id: "freelance", name: "Freelance", type: "income", hint: "Consulting, client invoices, contract income", icon: "laptop", isDefault: true },
   { id: "interest", name: "Interest", type: "income", hint: "Savings bank interest, FD interest", icon: "landmark", isDefault: true },

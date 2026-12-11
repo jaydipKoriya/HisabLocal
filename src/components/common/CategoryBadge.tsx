@@ -53,8 +53,9 @@ export function CategoryPickerGrid({
   onSelect,
   filterType = "all",
 }: CategoryPickerGridProps) {
-  const visible =
-    filterType === "all" ? categories : categories.filter((c) => c.type === filterType);
+  const visible = (
+    filterType === "all" ? categories : categories.filter((c) => c.type === filterType)
+  ).filter((c) => !c.isSystem);
 
   return (
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">

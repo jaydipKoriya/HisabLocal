@@ -3,10 +3,12 @@ import {
   ArrowLeftRight,
   BarChart3,
   Bot,
+  CalendarRange,
   CreditCard,
   LayoutDashboard,
   MoreHorizontal,
   PiggyBank,
+  Plus,
   Settings,
   ShieldCheck,
   Upload,
@@ -32,6 +34,13 @@ const NAV_ITEMS: NavItem[] = [
     section: "primary",
   },
   {
+    id: "overview",
+    label: "Monthly Overview",
+    mobileLabel: "Overview",
+    icon: <CalendarRange className="h-4.5 w-4.5" />,
+    section: "primary",
+  },
+  {
     id: "transactions",
     label: "Transactions",
     mobileLabel: "Activity",
@@ -49,6 +58,7 @@ const NAV_ITEMS: NavItem[] = [
     id: "analytics",
     label: "Analytics",
     mobileLabel: "Insights",
+    description: "Charts & recurring bills",
     icon: <BarChart3 className="h-4.5 w-4.5" />,
     section: "insights",
   },
@@ -82,7 +92,9 @@ const NAV_ITEMS: NavItem[] = [
   },
 ];
 
-const MORE_PAGES: AppPage[] = ["budgets", "accounts", "assistant", "settings"];
+const MORE_PAGES: AppPage[] = ["analytics", "budgets", "accounts", "assistant", "settings"];
+
+const FAB_PAGES: AppPage[] = ["dashboard", "overview", "transactions"];
 
 export function NavigationShell({
   children,
@@ -91,11 +103,12 @@ export function NavigationShell({
   children: ReactNode;
   reviewCount: number;
 }) {
-  const { activePage, setActivePage, llmStatus } = useAppStore();
+  const { activePage, setActivePage, openManualModal, llmStatus } = useAppStore();
   const [moreOpen, setMoreOpen] = useState(false);
 
   const activeItem = NAV_ITEMS.find((i) => i.id === activePage);
   const isMoreActive = MORE_PAGES.includes(activePage);
+  const showFab = FAB_PAGES.includes(activePage);
 
   function navigateTo(page: AppPage) {
     setActivePage(page);
@@ -274,9 +287,21 @@ export function NavigationShell({
         </div>
       )}
 
+      {/* Floating + button on dashboard, overview, and transactions */}
+      {showFab && (
+        <button
+          type="button"
+          onClick={openManualModal}
+          aria-label="Add manual transaction"
+          className="fixed bottom-20 right-4 z-30 flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500 text-slate-950 shadow-xl shadow-emerald-500/30 transition hover:bg-emerald-400 active:scale-95 lg:bottom-6 lg:right-6"
+        >
+          <Plus className="h-6 w-6 stroke-[2.5]" />
+        </button>
+      )}
+
       {/* Mobile Bottom Nav */}
       <nav className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-slate-800/90 bg-slate-950/95 px-2 py-1.5 pb-safe backdrop-blur-md lg:hidden">
-        {(["dashboard", "transactions", "import", "analytics"] as AppPage[]).map((pageId) => {
+        {(["dashboard", "overview", "import", "transactions"] as AppPage[]).map((pageId) => {
           const item = NAV_ITEMS.find((i) => i.id === pageId)!;
           const active = activePage === pageId;
           const isImport = pageId === "import";

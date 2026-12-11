@@ -14,6 +14,7 @@ export interface BankAccount {
 
 export type ImportFileType = "csv" | "xlsx" | "pdf";
 export type ImportStatus = "pending" | "processing" | "completed" | "failed";
+export type ReconciliationStatus = "ok" | "mismatch" | "unavailable";
 
 export interface ImportBatch {
   id: string;
@@ -28,10 +29,13 @@ export interface ImportBatch {
   duplicateRows: number;
   failedRows: number;
   status: ImportStatus;
+  reconciliationStatus?: ReconciliationStatus;
+  reconciliationMismatchCount?: number;
   createdAt: number;
 }
 
 export type TransactionType = "debit" | "credit" | "transfer" | "refund";
+export type TransactionSource = "import" | "manual";
 export type PaymentMode = "UPI" | "IMPS" | "NEFT" | "RTGS" | "CARD" | "ATM" | "CASH" | "OTHER";
 export type ClassificationSource = "rule" | "knn" | "llm" | "mcc" | "manual" | "unknown";
 export type AmbiguityReason =
@@ -52,6 +56,17 @@ export interface Transaction {
   accountId: string;
   importBatchId?: string;
   transactionDate: number;
+  /** Format: YYYY-MM from local date. Indexed. */
+  yearMonth?: string;
+  /** 'import' for bank statements, 'manual' for user-entered rows */
+  source?: TransactionSource;
+  /** Set on a manual row that was linked to an imported row. Excluded from all totals. */
+  mergedIntoId?: string;
+  /** Reserved for the later split transactions feature */
+  splitParentId?: string;
+  /** Reserved for split parent exclusion */
+  isSplitParent?: boolean;
+  tags?: string[];
   description: string;
   merchantName?: string;
   payeeName?: string;
@@ -91,6 +106,7 @@ export interface Category {
   parentId?: string;
   icon?: string;
   isDefault: boolean;
+  isSystem?: boolean;
 }
 
 export type MerchantMatchType = "exact" | "contains" | "regex";
@@ -111,12 +127,47 @@ export interface MerchantRule {
 export interface Budget {
   id: string;
   categoryId: string;
-  /** Format: YYYY-MM */
+  /** Format: YYYY-MM (month-specific or start month) */
   month: string;
-  /** Integer paise */
+  /** Integer paise (alias of monthlyLimit for backward compatibility) */
   amount: number;
+  /** Integer paise */
+  monthlyLimit: number;
+  /** Threshold 0..1 (default 0.8) */
+  alertAt: number;
+  /** Format: YYYY-MM */
+  startMonth: string;
   createdAt: number;
   updatedAt: number;
+}
+
+export type RecurringStatus = "active" | "lapsed";
+
+export interface RecurringSeries {
+  id: string;
+  payeeKey: string;
+  merchantName?: string;
+  categoryId: string;
+  /** Integer paise */
+  typicalAmount: number;
+  cadenceDays: number;
+  lastSeen: number;
+  nextExpected: number;
+  status: RecurringStatus;
+  occurrences?: number;
+  isManualHint?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MonthlyRollup {
+  yearMonth: string;
+  categoryId: string;
+  /** Integer paise */
+  spent: number;
+  /** Integer paise */
+  income: number;
+  count: number;
 }
 
 export interface ClassificationLog {
@@ -194,6 +245,8 @@ export interface NormalizedTransaction {
   accountId: string;
   transactionDate: number;
   rawDate: string;
+  rowIndex?: number;
+  rawDirection?: "debit" | "credit";
   description: string;
   normalizedDescription: string;
   merchantName?: string;
@@ -219,6 +272,20 @@ export interface NormalizedTransaction {
   linkedTransactionId?: string;
 }
 
+export interface ManualLinkCandidate {
+  manualTxId: string;
+  transactionDate: number;
+  amount: number;
+  accountId: string;
+  accountLabel?: string;
+  merchantOrNote: string;
+  categoryId?: string;
+  notes?: string;
+  tags?: string[];
+  score: number;
+  matchMethod: "embedding" | "token";
+}
+
 export interface ClassifiedTransaction extends NormalizedTransaction {
   categoryId: string;
   classificationSource: ClassificationSource;
@@ -229,6 +296,30 @@ export interface ClassifiedTransaction extends NormalizedTransaction {
   needsReview: boolean;
   ruleId?: string;
   llmReason?: string;
+  linkCandidates?: ManualLinkCandidate[];
+  selectedManualLinkId?: string;
+}
+
+export interface ReconciliationOffendingRow {
+  rowIndex: number;
+  rawDate: string;
+  description: string;
+  expectedBalancePaise: number;
+  actualBalancePaise: number;
+  diffPaise: number;
+}
+
+export interface StatementReconciliationResult {
+  status: ReconciliationStatus;
+  order: "ascending" | "descending" | "unknown";
+  checkedRows: number;
+  mismatchCount: number;
+  offendingRows: ReconciliationOffendingRow[];
+  openingBalancePaise?: number;
+  closingBalancePaise?: number;
+  totalCreditsPaise: number;
+  totalDebitsPaise: number;
+  summaryMatches: boolean;
 }
 
 export interface DuplicateResult {
@@ -259,6 +350,8 @@ export interface ImportPreview {
   categoryDistribution: Record<string, { count: number; totalPaise: number }>;
   statementFrom?: number;
   statementTo?: number;
+  reconciliation?: StatementReconciliationResult;
+  linkedManualCount?: number;
   logs?: string[];
 }
 
@@ -268,6 +361,7 @@ export interface ImportResult {
   duplicateSkippedCount: number;
   transferCount: number;
   refundCount: number;
+  linkedManualCount?: number;
 }
 
 export interface ExpenseEngine {

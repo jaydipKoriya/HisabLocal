@@ -1,5 +1,14 @@
 import type { Category, Transaction } from "../../types";
-import { formatMonthLabel, getMonthKey } from "../../utils/dates";
+import { formatMonthLabel } from "../../utils/dates";
+import {
+  countsAsIncome,
+  countsAsSpend,
+  getEffectiveYearMonth,
+  getSpendDeltaPaise,
+  resolveEffectiveCategoryId,
+} from "./transactionRules";
+
+export { countsAsIncome, countsAsSpend, getSpendDeltaPaise, resolveEffectiveCategoryId } from "./transactionRules";
 
 export interface MonthlySummary {
   month: string;
@@ -27,52 +36,59 @@ export interface MerchantSpendItem {
   categoryId?: string;
 }
 
-export function computeMonthlySummary(transactions: Transaction[], monthKey?: string): MonthlySummary {
+export function computeMonthlySummary(
+  transactions: Transaction[],
+  monthKey?: string,
+  categories?: Category[]
+): MonthlySummary {
   const scoped = transactions.filter((t) => {
-    if (t.isDuplicate) return false;
+    if (t.isDuplicate || t.mergedIntoId || t.isSplitParent) return false;
     if (!monthKey) return true;
-    return getMonthKey(t.transactionDate) === monthKey;
+    return getEffectiveYearMonth(t) === monthKey;
   });
 
-  let grossDebit = 0;
+  let netSpend = 0;
   let totalIncome = 0;
   let totalRefund = 0;
   let totalTransfer = 0;
 
   for (const tx of scoped) {
-    if (tx.isTransfer || tx.type === "transfer") {
+    if (tx.isTransfer || tx.type === "transfer" || tx.categoryId === "personal_transfer") {
       totalTransfer += tx.amount;
-    } else if (tx.type === "refund") {
-      totalRefund += tx.amount;
-    } else if (tx.type === "credit") {
+    } else if (countsAsSpend(tx)) {
+      const delta = getSpendDeltaPaise(tx);
+      netSpend += delta;
+      if (tx.type === "refund") {
+        totalRefund += tx.amount;
+      }
+    } else if (countsAsIncome(tx, categories)) {
       totalIncome += tx.amount;
-    } else {
-      grossDebit += tx.amount;
     }
   }
-
-  // Refunds reduce expenses rather than inflating income
-  const totalExpense = Math.max(0, grossDebit - totalRefund);
 
   return {
     month: monthKey ?? "all",
     label: monthKey ? formatMonthLabel(monthKey) : "All Time",
-    totalExpensePaise: totalExpense,
+    totalExpensePaise: netSpend,
     totalIncomePaise: totalIncome,
     totalRefundPaise: totalRefund,
     totalTransferPaise: totalTransfer,
-    netSavingsPaise: totalIncome - totalExpense,
+    netSavingsPaise: totalIncome - netSpend,
     transactionCount: scoped.length,
   };
 }
 
-export function computeMonthlyTrends(transactions: Transaction[], limitMonths = 6): MonthlySummary[] {
-  const active = transactions.filter((t) => !t.isDuplicate);
-  const months = Array.from(new Set(active.map((t) => getMonthKey(t.transactionDate)))).sort((a, b) =>
+export function computeMonthlyTrends(
+  transactions: Transaction[],
+  limitMonths = 6,
+  categories?: Category[]
+): MonthlySummary[] {
+  const active = transactions.filter((t) => !t.isDuplicate && !t.mergedIntoId && !t.isSplitParent);
+  const months = Array.from(new Set(active.map((t) => getEffectiveYearMonth(t)))).sort((a, b) =>
     a.localeCompare(b)
   );
   const recent = months.slice(-limitMonths);
-  return recent.map((m) => computeMonthlySummary(active, m));
+  return recent.map((m) => computeMonthlySummary(active, m, categories));
 }
 
 export function computeCategoryBreakdown(
@@ -81,20 +97,18 @@ export function computeCategoryBreakdown(
   monthKey?: string
 ): CategoryBreakdownItem[] {
   const scoped = transactions.filter((t) => {
-    if (t.isDuplicate || t.isTransfer || t.type === "transfer") return false;
-    if (monthKey && getMonthKey(t.transactionDate) !== monthKey) return false;
-    return t.type === "debit" || t.type === "refund";
+    if (!countsAsSpend(t)) return false;
+    if (monthKey && getEffectiveYearMonth(t) !== monthKey) return false;
+    return true;
   });
 
   const totals = new Map<string, { paise: number; count: number }>();
 
   for (const tx of scoped) {
-    const catId = tx.categoryId ?? "other";
+    const catId = resolveEffectiveCategoryId(tx);
     const entry = totals.get(catId) ?? { paise: 0, count: 0 };
-    if (tx.type === "refund") {
-      entry.paise -= tx.amount;
-    } else {
-      entry.paise += tx.amount;
+    entry.paise += getSpendDeltaPaise(tx);
+    if (tx.type === "debit") {
       entry.count += 1;
     }
     totals.set(catId, entry);
@@ -110,7 +124,8 @@ export function computeCategoryBreakdown(
     grandTotal += net;
     items.push({
       categoryId,
-      categoryName: catNameMap.get(categoryId) ?? "Other",
+      categoryName:
+        catNameMap.get(categoryId) ?? (categoryId === "uncategorized" ? "Uncategorized" : "Other"),
       netPaise: net,
       count: val.count,
       sharePercent: 0,
@@ -130,27 +145,26 @@ export function computeTopMerchants(
   limit = 8
 ): MerchantSpendItem[] {
   const scoped = transactions.filter((t) => {
-    if (t.isDuplicate || t.isTransfer || t.type === "transfer") return false;
-    if (monthKey && getMonthKey(t.transactionDate) !== monthKey) return false;
-    return t.type === "debit" || t.type === "refund";
+    if (!countsAsSpend(t)) return false;
+    if (monthKey && getEffectiveYearMonth(t) !== monthKey) return false;
+    return true;
   });
 
-  const map = new Map<string, { paise: number; count: number; categoryId?: string }>();
+  const map = new Map<string, { label: string; paise: number; count: number; categoryId?: string }>();
   for (const tx of scoped) {
-    const label = tx.merchantName?.trim() || tx.description.slice(0, 28).trim();
-    const cur = map.get(label) ?? { paise: 0, count: 0, categoryId: tx.categoryId };
-    if (tx.type === "refund") {
-      cur.paise -= tx.amount;
-    } else {
-      cur.paise += tx.amount;
+    const label = tx.merchantName?.trim() || tx.payeeName?.trim() || tx.description.slice(0, 28).trim();
+    const key = (tx.payeeKey || label).toLowerCase();
+    const cur = map.get(key) ?? { label, paise: 0, count: 0, categoryId: resolveEffectiveCategoryId(tx) };
+    cur.paise += getSpendDeltaPaise(tx);
+    if (tx.type === "debit") {
       cur.count += 1;
     }
-    map.set(label, cur);
+    map.set(key, cur);
   }
 
-  return Array.from(map.entries())
-    .map(([merchantName, v]) => ({
-      merchantName,
+  return Array.from(map.values())
+    .map((v) => ({
+      merchantName: v.label,
       totalPaise: Math.max(0, v.paise),
       count: v.count,
       categoryId: v.categoryId,

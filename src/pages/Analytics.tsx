@@ -14,7 +14,11 @@ import {
 } from "recharts";
 import { CategoryIconBox } from "../components/common/CategoryBadge";
 import { EmptyState } from "../components/common/EmptyState";
-import { detectRecurringPayments } from "../services/analytics/recurringDetector";
+import {
+  detectRecurringSeries,
+  formatRecurrenceCadenceLabel,
+  getUpcomingRecurring,
+} from "../services/analytics/recurringDetector";
 import {
   computeCategoryBreakdown,
   computeMonthlyTrends,
@@ -73,7 +77,9 @@ export function Analytics({ transactions, categories }: AnalyticsProps) {
 
   const categoryBreakdown = computeCategoryBreakdown(transactions, categories, effectiveMonth);
   const topMerchants = computeTopMerchants(transactions, effectiveMonth, 10);
-  const recurring = detectRecurringPayments(transactions, categories);
+  const recurring = detectRecurringSeries(transactions);
+  const upcoming7Days = getUpcomingRecurring(recurring, 7);
+  const catMap = new Map(categories.map((c) => [c.id, c.name]));
 
   if (transactions.length === 0) {
     return (
@@ -230,34 +236,63 @@ export function Analytics({ transactions, categories }: AnalyticsProps) {
       </div>
 
       {/* Recurring Payments */}
-      <div className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-4 sm:p-5">
-        <div className="flex items-center gap-2">
-          <Repeat className="h-4 w-4 text-emerald-400" />
-          <h3 className="text-sm font-semibold text-slate-100">Recurring Bills & Subscriptions</h3>
+      <div className="rounded-2xl border border-slate-800/80 bg-slate-900/70 p-4 sm:p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Repeat className="h-4 w-4 text-emerald-400" />
+            <h3 className="text-sm font-semibold text-slate-100">Recurring Bills & Subscriptions</h3>
+          </div>
+          {upcoming7Days.length > 0 && (
+            <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-sky-300">
+              {upcoming7Days.length} due in next 7 days
+            </span>
+          )}
         </div>
         {recurring.length === 0 ? (
-          <p className="mt-3 text-sm text-slate-400">
-            Import at least 2 months of statements to automatically spot monthly subscriptions and bills.
+          <p className="text-sm text-slate-400">
+            Import at least 3 cycles of a recurring bill or subscription (consistent amounts within 5%) to detect it automatically.
           </p>
         ) : (
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {recurring.map((r) => (
-              <div key={r.merchantName} className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
+              <div
+                key={r.id}
+                className={`rounded-xl border p-4 ${
+                  r.status === "lapsed"
+                    ? "border-slate-800/60 bg-slate-950/40 opacity-70"
+                    : "border-slate-800 bg-slate-950/70"
+                }`}
+              >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="truncate font-semibold text-slate-100">{r.merchantName}</p>
-                    <p className="text-xs text-slate-400">{r.categoryName}</p>
+                    <div className="flex items-center gap-1.5">
+                      <p className="truncate font-semibold text-slate-100">
+                        {r.merchantName || r.payeeKey}
+                      </p>
+                      {r.status === "lapsed" && (
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                          Lapsed
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-400">
+                      {catMap.get(r.categoryId) ?? r.categoryId} · {formatRecurrenceCadenceLabel(r.cadenceDays)}
+                    </p>
                   </div>
                   <span className="shrink-0 text-sm font-bold text-emerald-400 tabular-nums">
-                    {formatINR(r.averageAmountPaise)}
+                    {formatINR(r.typicalAmount)}
                   </span>
                 </div>
                 <div className="mt-3 flex items-center justify-between text-xs text-slate-400">
                   <span className="flex items-center gap-1">
                     <CalendarClock className="h-3.5 w-3.5" />
-                    Every ~{r.averageIntervalDays}d ({r.occurrences}×)
+                    Every ~{r.cadenceDays}d ({r.occurrences ?? 3}×)
                   </span>
-                  <span>Next: {formatDateShort(r.nextExpectedDate)}</span>
+                  <span>
+                    {r.status === "lapsed"
+                      ? `Last: ${formatDateShort(r.lastSeen)}`
+                      : `Next: ${formatDateShort(r.nextExpected)}`}
+                  </span>
                 </div>
               </div>
             ))}

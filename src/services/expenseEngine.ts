@@ -1,5 +1,5 @@
 import { db, ensureDatabaseSeeded, type ExpenseTrackerDB } from "../database/db";
-import { importBatchRepo, importProfileRepo } from "../database/repositories";
+import { importBatchRepo, importProfileRepo, monthlyRollupRepo } from "../database/repositories";
 import type {
   ClassifiedTransaction,
   ColumnMapping,
@@ -11,10 +11,15 @@ import type {
   ImportResult,
   NormalizedTransaction,
   RawTransaction,
+  StatementReconciliationResult,
   Transaction,
 } from "../types";
 import { generateId, sha256Hex } from "../utils/crypto";
+import { getMonthKey } from "../utils/dates";
 import { readFileAsArrayBuffer } from "../utils/fileReader";
+import { invalidateOverviewCache } from "./analytics/overviewAnalytics";
+import { syncRecurringSeries } from "./analytics/recurringDetector";
+import { getEffectiveYearMonth } from "./analytics/transactionRules";
 import { categorizeTransactions } from "./categorization/categoryEngine";
 import {
   buildHeadersSignature,
@@ -23,7 +28,9 @@ import {
 } from "./import/columnMapper";
 import { parseCSV } from "./import/csvParser";
 import { parseExcel } from "./import/excelParser";
+import { findManualLinkCandidates } from "./import/manualLinkMatcher";
 import { parsePDF } from "./import/pdfParser";
+import { reconcileStatementBalances } from "./import/reconciliation";
 import { detectDuplicates } from "./transaction/deduplicator";
 import {
   normalizeTransactions,
@@ -167,6 +174,14 @@ export class LocalExpenseEngine implements ExpenseEngine {
     }
     logs.push(`Normalized: ${normalized.length} valid transactions.`);
 
+    // Reconcile running balances before duplicate/transfer transformations
+    const reconciliation = reconcileStatementBalances(normalized);
+    if (reconciliation.status !== "unavailable") {
+      logs.push(
+        `Reconciliation (${reconciliation.order}): ${reconciliation.status} (${reconciliation.checkedRows} transitions checked, ${reconciliation.mismatchCount} mismatch(es)).`
+      );
+    }
+
     params.onProgress?.("Checking duplicates...");
     const dupResult = await this.detectDuplicates(normalized, params.accountId);
     logs.push(
@@ -182,11 +197,14 @@ export class LocalExpenseEngine implements ExpenseEngine {
       useLLM: params.useLLM,
       onProgress: params.onProgress,
     });
-    logs.push(`Final classified transactions in preview: ${classified.length}.`);
+
+    params.onProgress?.("Checking matching manual entries...");
+    const withManualLinks = await findManualLinkCandidates(classified, this.database);
+    logs.push(`Final classified transactions in preview: ${withManualLinks.length}.`);
 
     // Emit aggregate counts only to console (never log raw transaction text)
     console.info(
-      `[LedgerLocal Import] rows=${params.rows.length}, mapped=${rawTransactions.length}, normalized=${normalized.length}, duplicates=${dupResult.duplicateCount}, auto=${classified.filter((t) => !t.needsReview).length}, review=${classified.filter((t) => t.needsReview).length}`
+      `[LedgerLocal Import] rows=${params.rows.length}, mapped=${rawTransactions.length}, normalized=${normalized.length}, duplicates=${dupResult.duplicateCount}, auto=${withManualLinks.filter((t) => !t.needsReview).length}, review=${withManualLinks.filter((t) => t.needsReview).length}`
     );
 
     return this.summarizePreview({
@@ -201,7 +219,8 @@ export class LocalExpenseEngine implements ExpenseEngine {
       rawRows: params.rows,
       totalRows: params.rows.length,
       failedRows: failedRows + normOutcome.invalidDateCount,
-      transactions: classified,
+      transactions: withManualLinks,
+      reconciliation,
       logs,
     });
   }
@@ -219,12 +238,14 @@ export class LocalExpenseEngine implements ExpenseEngine {
     totalRows: number;
     failedRows: number;
     transactions: ClassifiedTransaction[];
+    reconciliation?: StatementReconciliationResult;
     logs?: string[];
   }): ImportPreview {
     let duplicateCount = 0;
     let transferCount = 0;
     let refundCount = 0;
     let unknownCount = 0;
+    let linkedManualCount = 0;
     let totalDebitPaise = 0;
     let totalCreditPaise = 0;
     let statementFrom: number | undefined;
@@ -246,6 +267,7 @@ export class LocalExpenseEngine implements ExpenseEngine {
         continue;
       }
 
+      if (tx.selectedManualLinkId) linkedManualCount++;
       if (tx.isTransfer || tx.type === "transfer") transferCount++;
       if (tx.type === "refund") refundCount++;
       if (tx.classificationSource === "unknown") unknownCount++;
@@ -265,6 +287,7 @@ export class LocalExpenseEngine implements ExpenseEngine {
       transferCount,
       refundCount,
       unknownCount,
+      linkedManualCount,
       totalDebitPaise,
       totalCreditPaise,
       categoryDistribution,
@@ -304,10 +327,25 @@ export class LocalExpenseEngine implements ExpenseEngine {
     const batchId = generateId();
     const now = Date.now();
 
+    const selectedLinkIds = preview.transactions
+      .filter((t) => !(t.isDuplicate && !t.forceKeep) && t.selectedManualLinkId)
+      .map((t) => t.selectedManualLinkId!);
+    const manualRows =
+      selectedLinkIds.length > 0
+        ? await this.database.transactions.bulkGet(selectedLinkIds)
+        : [];
+    const manualById = new Map(
+      manualRows.filter((r): r is Transaction => Boolean(r)).map((r) => [r.id, r])
+    );
+
     const toInsert: Transaction[] = [];
+    const manualMerges: Array<{ manualId: string; importedId: string; manualYearMonth: string }> = [];
+    const affectedMonths = new Set<string>();
+
     let duplicateSkippedCount = 0;
     let transferCount = 0;
     let refundCount = 0;
+    let linkedManualCount = 0;
 
     for (const tx of preview.transactions) {
       if (tx.isDuplicate && !tx.forceKeep) {
@@ -318,32 +356,66 @@ export class LocalExpenseEngine implements ExpenseEngine {
       if (tx.isTransfer || tx.type === "transfer") transferCount++;
       if (tx.type === "refund") refundCount++;
 
+      const importedId = generateId();
+      const yearMonth = getMonthKey(tx.transactionDate);
+      affectedMonths.add(yearMonth);
+
+      const linkedManual = tx.selectedManualLinkId
+        ? manualById.get(tx.selectedManualLinkId)
+        : undefined;
+
+      // User's manual category, note, and tags win when linked (Section 5.5)
+      const resolvedCategoryId =
+        linkedManual?.categoryId && linkedManual.categoryId !== "uncategorized"
+          ? linkedManual.categoryId
+          : tx.categoryId;
+      const resolvedNote = linkedManual?.note ?? tx.note;
+      const resolvedNotes = linkedManual?.notes ?? linkedManual?.note;
+      const resolvedTags = linkedManual?.tags;
+      const resolvedMerchantName = linkedManual?.merchantName?.trim() || tx.merchantName;
+      const resolvedClassSource = linkedManual ? "manual" : tx.classificationSource;
+      const resolvedNeedsReview = linkedManual ? false : tx.needsReview;
+
+      if (linkedManual) {
+        linkedManualCount++;
+        affectedMonths.add(getEffectiveYearMonth(linkedManual));
+        manualMerges.push({
+          manualId: linkedManual.id,
+          importedId,
+          manualYearMonth: getEffectiveYearMonth(linkedManual),
+        });
+      }
+
       toInsert.push({
-        id: generateId(),
+        id: importedId,
         accountId: preview.accountId,
         importBatchId: batchId,
         transactionDate: tx.transactionDate,
+        yearMonth,
+        source: "import",
         description: tx.description,
-        merchantName: tx.merchantName,
+        merchantName: resolvedMerchantName,
         payeeName: tx.payeeName,
         vpa: tx.vpa,
-        note: tx.note,
+        note: resolvedNote,
+        notes: resolvedNotes,
+        tags: resolvedTags,
         payeeKey: tx.payeeKey,
         isP2P: tx.isP2P,
         amount: tx.amount,
         type: tx.type,
-        categoryId: tx.categoryId,
+        categoryId: resolvedCategoryId,
         paymentMode: tx.paymentMode,
         referenceNumber: tx.referenceNumber,
         balanceAfterTransaction: tx.balanceAfterTransaction,
         isTransfer: tx.isTransfer,
         isDuplicate: false,
-        classificationSource: tx.classificationSource,
-        confidence: tx.confidence,
+        classificationSource: resolvedClassSource,
+        confidence: linkedManual ? 1 : tx.confidence,
         suggestion: tx.suggestion,
         alternatives: tx.alternatives,
-        ambiguityReason: tx.ambiguityReason,
-        needsReview: tx.needsReview,
+        ambiguityReason: linkedManual ? undefined : tx.ambiguityReason,
+        needsReview: resolvedNeedsReview,
         fingerprintHash: tx.fingerprintHash,
         mcc: tx.mcc,
         linkedTransactionId: tx.linkedTransactionId,
@@ -365,6 +437,8 @@ export class LocalExpenseEngine implements ExpenseEngine {
       duplicateRows: duplicateSkippedCount,
       failedRows: preview.failedRows,
       status: "completed",
+      reconciliationStatus: preview.reconciliation?.status ?? "unavailable",
+      reconciliationMismatchCount: preview.reconciliation?.mismatchCount ?? 0,
       createdAt: now,
     };
 
@@ -375,9 +449,21 @@ export class LocalExpenseEngine implements ExpenseEngine {
         if (toInsert.length > 0) {
           await this.database.transactions.bulkAdd(toInsert);
         }
+        for (const m of manualMerges) {
+          await this.database.transactions.update(m.manualId, {
+            mergedIntoId: m.importedId,
+            updatedAt: now,
+          });
+        }
         await this.database.importBatches.put(batch);
       }
     );
+
+    for (const ym of affectedMonths) {
+      invalidateOverviewCache(ym);
+    }
+    await monthlyRollupRepo.recomputeMonths(Array.from(affectedMonths), this.database);
+    await syncRecurringSeries(this.database);
 
     return {
       batch,
@@ -385,6 +471,7 @@ export class LocalExpenseEngine implements ExpenseEngine {
       duplicateSkippedCount,
       transferCount,
       refundCount,
+      linkedManualCount,
     };
   }
 }

@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { CreditCard, Landmark, Plus, Trash2 } from "lucide-react";
+import { Banknote, CreditCard, Landmark, Plus, Trash2 } from "lucide-react";
 import { EmptyState } from "../components/common/EmptyState";
 import { accountRepo } from "../database/repositories";
+import { computeCashWalletEstimate } from "../services/manual/manualTransactionService";
 import type { AccountType, BankAccount, Transaction } from "../types";
 import { formatINR } from "../utils/currency";
 
@@ -30,14 +31,59 @@ export function Accounts({ accounts, transactions }: AccountsProps) {
     setLast4("");
   }
 
+  const cashEstimate = computeCashWalletEstimate(transactions, accounts);
+  const hasCashAccount = accounts.some((a) => a.accountType === "cash");
+
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold tracking-tight text-slate-50">Accounts & Cards</h2>
-        <p className="text-sm text-slate-400">
-          Add your bank accounts or cards (last 4 digits optional — no passwords or full numbers needed).
-        </p>
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+        <div>
+          <h2 className="text-2xl font-bold tracking-tight text-slate-50">Accounts & Cards</h2>
+          <p className="text-sm text-slate-400">
+            Add your bank accounts or cards (last 4 digits optional — no passwords or full numbers needed).
+          </p>
+        </div>
+        {!hasCashAccount && (
+          <button
+            type="button"
+            onClick={() => accountRepo.ensureCashAccount()}
+            className="inline-flex min-h-[38px] items-center gap-1.5 self-start rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20"
+          >
+            <Banknote className="h-4 w-4" />
+            Enable Cash Account
+          </button>
+        )}
       </div>
+
+      {/* Optional Estimated Cash Wallet Card (Section 5.4) */}
+      {cashEstimate.hasCashActivity && (
+        <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/5 p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
+                <Banknote className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-semibold text-slate-100">Cash Wallet</h3>
+                  <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-300">
+                    Estimate
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400">
+                  ATM withdrawals ({formatINR(cashEstimate.atmWithdrawnPaise, true)}) minus manual cash expenses ({formatINR(cashEstimate.cashSpentPaise, true)})
+                </p>
+              </div>
+            </div>
+            <div className="text-right">
+              <p className="text-lg font-bold text-emerald-300 tabular-nums">
+                {formatINR(cashEstimate.estimatedBalancePaise, true)}
+              </p>
+              <p className="text-[11px] text-slate-400">Estimated cash on hand</p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Add Account Form */}
       <div className="grid gap-3 rounded-2xl border border-slate-800/80 bg-slate-900/70 p-4 sm:grid-cols-5">

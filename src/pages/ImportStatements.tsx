@@ -1,12 +1,14 @@
 import { useState, type ChangeEvent, type DragEvent } from "react";
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Copy,
   FileSpreadsheet,
   FileText,
+  Link2,
   Plus,
   Save,
   SlidersHorizontal,
@@ -69,6 +71,7 @@ export function ImportStatements({
   const [diagnosticLogs, setDiagnosticLogs] = useState<string[]>([]);
   const [showLogs, setShowLogs] = useState(false);
   const [copiedLogs, setCopiedLogs] = useState(false);
+  const [ackReconciliationMismatch, setAckReconciliationMismatch] = useState(false);
 
   // Quick add account inline if none exist
   const [newBankName, setNewBankName] = useState("HDFC Bank");
@@ -98,6 +101,7 @@ export function ImportStatements({
     setErrorMsg(null);
     setCommitResultInfo(null);
     setProfileSavedMsg(null);
+    setAckReconciliationMismatch(false);
     setDiagnosticLogs([`Starting import for "${file.name}" (${Math.round(file.size / 1024)} KB)...`]);
     setIsProcessing(true);
     setProgressMsg("Reading statement file...");
@@ -251,6 +255,20 @@ export function ImportStatements({
     );
   }
 
+  function updateManualLink(tempId: string, manualTxId: string | undefined) {
+    if (!preview) return;
+    const updatedTxs = preview.transactions.map((t) =>
+      t.tempId === tempId ? { ...t, selectedManualLinkId: manualTxId || undefined } : t
+    );
+    setPreview(
+      expenseEngine.summarizePreview({
+        ...preview,
+        transactions: updatedTxs,
+        reconciliation: preview.reconciliation,
+      })
+    );
+  }
+
   async function handleCommitImport() {
     if (!preview) return;
     setIsProcessing(true);
@@ -260,8 +278,13 @@ export function ImportStatements({
       ).length;
       const res = await expenseEngine.commitImport(preview);
       setPreview(null);
+      setAckReconciliationMismatch(false);
+      const linkedInfo =
+        res.linkedManualCount && res.linkedManualCount > 0
+          ? `, ${res.linkedManualCount} linked to manual`
+          : "";
       setCommitResultInfo({
-        message: `Imported ${res.importedCount} transactions (${res.duplicateSkippedCount} duplicates skipped).`,
+        message: `Imported ${res.importedCount} transactions (${res.duplicateSkippedCount} duplicates skipped${linkedInfo}).`,
         reviewCount: reviewInPreview,
       });
     } catch (err) {
@@ -523,7 +546,11 @@ export function ImportStatements({
               <button
                 type="button"
                 onClick={handleCommitImport}
-                disabled={isProcessing || preview.transactions.length === 0}
+                disabled={
+                  isProcessing ||
+                  preview.transactions.length === 0 ||
+                  (preview.reconciliation?.status === "mismatch" && !ackReconciliationMismatch)
+                }
                 className="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-emerald-500 px-5 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
               >
                 Import {preview.transactions.length - preview.duplicateCount} Transactions
@@ -539,6 +566,69 @@ export function ImportStatements({
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
               Heads up: You already imported this file on{" "}
               {formatDateShort(preview.previousBatchWarning.createdAt)}. Duplicate rows are skipped automatically below.
+            </div>
+          )}
+
+          {/* Statement Balance Reconciliation Banner (Section 10) */}
+          {preview.reconciliation?.status === "ok" && (
+            <div className="flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-200">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+              <span>
+                Balance check passed ({preview.reconciliation.checkedRows} row transitions verified in{" "}
+                {preview.reconciliation.order} order).
+              </span>
+            </div>
+          )}
+
+          {preview.reconciliation?.status === "mismatch" && (
+            <div className="space-y-3 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-100">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                <div>
+                  <p className="font-bold text-rose-100">
+                    {preview.reconciliation.mismatchCount}{" "}
+                    {preview.reconciliation.mismatchCount === 1 ? "row does" : "rows do"} not add up
+                  </p>
+                  <p className="mt-0.5 text-rose-200/80">
+                    Running balance arithmetic did not match for some rows (this can indicate a column mapping or parser issue).
+                  </p>
+                </div>
+              </div>
+
+              {preview.reconciliation.offendingRows.length > 0 && (
+                <div className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-rose-500/25 bg-slate-950/60 p-2.5 font-mono text-[11px]">
+                  {preview.reconciliation.offendingRows.slice(0, 10).map((row) => (
+                    <div key={`${row.rowIndex}-${row.rawDate}`} className="flex flex-wrap justify-between gap-2">
+                      <span className="text-rose-200">
+                        Row #{row.rowIndex} ({row.rawDate}): {row.description.slice(0, 32)}
+                      </span>
+                      <span className="text-rose-300 tabular-nums">
+                        expected {formatINR(row.expectedBalancePaise)}, got {formatINR(row.actualBalancePaise)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <label className="flex cursor-pointer items-center gap-2 font-medium text-rose-100">
+                <input
+                  type="checkbox"
+                  checked={ackReconciliationMismatch}
+                  onChange={(e) => setAckReconciliationMismatch(e.target.checked)}
+                  className="h-4 w-4 rounded border-rose-400 bg-slate-950 text-rose-500"
+                />
+                <span>I acknowledge these balance mismatches and want to import anyway</span>
+              </label>
+            </div>
+          )}
+
+          {/* Manual Link Summary */}
+          {(preview.linkedManualCount ?? 0) > 0 && (
+            <div className="flex items-center gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3.5 py-2 text-xs text-sky-200">
+              <Link2 className="h-4 w-4 shrink-0 text-sky-400" />
+              <span>
+                {preview.linkedManualCount} transaction(s) matched with existing manual entries (your manual category & notes will be preserved without double-counting).
+              </span>
             </div>
           )}
 
@@ -694,6 +784,32 @@ export function ImportStatements({
                     <span className="text-[10px] text-emerald-400">Ready</span>
                   )}
                 </div>
+
+                {tx.linkCandidates && tx.linkCandidates.length > 0 && !tx.isDuplicate && (
+                  <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-2 text-[11px]">
+                    <div className="flex items-center gap-1.5 font-medium text-sky-200">
+                      <Link2 className="h-3.5 w-3.5" />
+                      <span>
+                        {tx.linkCandidates.length === 1
+                          ? "Matches manual entry:"
+                          : `${tx.linkCandidates.length} matching manual entries:`}
+                      </span>
+                    </div>
+                    <select
+                      value={tx.selectedManualLinkId ?? ""}
+                      onChange={(e) => updateManualLink(tx.tempId, e.target.value || undefined)}
+                      aria-label={`Link manual entry for ${tx.merchantName || tx.normalizedDescription}`}
+                      className="mt-1 w-full rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-100"
+                    >
+                      <option value="">Don&apos;t link (import separately)</option>
+                      {tx.linkCandidates.map((cand) => (
+                        <option key={cand.manualTxId} value={cand.manualTxId}>
+                          {cand.merchantOrNote} · {formatDateShort(cand.transactionDate)} ({Math.round(cand.score * 100)}% match)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -725,6 +841,24 @@ export function ImportStatements({
                         {tx.merchantName || tx.normalizedDescription}
                       </p>
                       <p className="truncate text-[11px] text-slate-500">{tx.description}</p>
+                      {tx.linkCandidates && tx.linkCandidates.length > 0 && !tx.isDuplicate && (
+                        <div className="mt-1 flex items-center gap-1.5">
+                          <Link2 className="h-3 w-3 shrink-0 text-sky-400" />
+                          <select
+                            value={tx.selectedManualLinkId ?? ""}
+                            onChange={(e) => updateManualLink(tx.tempId, e.target.value || undefined)}
+                            aria-label={`Link manual entry for ${tx.merchantName || tx.normalizedDescription}`}
+                            className="max-w-[220px] rounded border border-sky-500/35 bg-slate-900 px-1.5 py-0.5 text-[11px] text-sky-200"
+                          >
+                            <option value="">Don&apos;t link</option>
+                            {tx.linkCandidates.map((cand) => (
+                              <option key={cand.manualTxId} value={cand.manualTxId}>
+                                Link: {cand.merchantOrNote} ({formatDateShort(cand.transactionDate)})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2">
                       <button

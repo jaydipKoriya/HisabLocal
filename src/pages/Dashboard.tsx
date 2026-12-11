@@ -56,22 +56,26 @@ function formatTooltipRupees(value: unknown): string {
 }
 
 export function Dashboard({ transactions, categories, classificationLogs = [] }: DashboardProps) {
-  const { selectedMonth, setSelectedMonth, setActivePage } = useAppStore();
+  const { selectedMonth, setSelectedMonth, setActivePage, openOverview } = useAppStore();
   const [showPipelineDetails, setShowPipelineDetails] = useState(false);
 
   const availableMonths = useMemo(
     () =>
       Array.from(
-        new Set(transactions.filter((t) => !t.isDuplicate).map((t) => getMonthKey(t.transactionDate)))
+        new Set(
+          transactions
+            .filter((t) => !t.isDuplicate && !t.mergedIntoId)
+            .map((t) => getMonthKey(t.transactionDate))
+        )
       ).sort((a, b) => b.localeCompare(a)),
     [transactions]
   );
 
   const effectiveMonth = selectedMonth === "all" ? undefined : selectedMonth;
-  const summary = computeMonthlySummary(transactions, effectiveMonth);
+  const summary = computeMonthlySummary(transactions, effectiveMonth, categories);
   const categoryBreakdown = computeCategoryBreakdown(transactions, categories, effectiveMonth);
   const topMerchants = computeTopMerchants(transactions, effectiveMonth, 5);
-  const trends = computeMonthlyTrends(transactions, 6).map((t) => ({
+  const trends = computeMonthlyTrends(transactions, 6, categories).map((t) => ({
     month: t.label,
     Expenses: Math.round(paiseToRupees(t.totalExpensePaise)),
     Income: Math.round(paiseToRupees(t.totalIncomePaise)),
@@ -79,7 +83,10 @@ export function Dashboard({ transactions, categories, classificationLogs = [] }:
 
   const { reviewCount, reviewPayeeCount } = useMemo(() => {
     const pending = transactions.filter(
-      (t) => !t.isDuplicate && (t.needsReview || (t.isP2P && t.classificationSource !== "manual"))
+      (t) =>
+        !t.isDuplicate &&
+        !t.mergedIntoId &&
+        (t.needsReview || (t.isP2P && t.classificationSource !== "manual"))
     );
     const keys = new Set(
       pending.map((t) => t.payeeKey || t.vpa || t.merchantName || t.description)
@@ -87,7 +94,7 @@ export function Dashboard({ transactions, categories, classificationLogs = [] }:
     return { reviewCount: pending.length, reviewPayeeCount: keys.size };
   }, [transactions]);
 
-  const nonDup = transactions.filter((t) => !t.isDuplicate && !t.isTransfer);
+  const nonDup = transactions.filter((t) => !t.isDuplicate && !t.mergedIntoId && !t.isTransfer);
   const autoCount = nonDup.filter((t) => !t.needsReview && t.classificationSource !== "unknown").length;
   const autoSpendPaise = nonDup
     .filter((t) => !t.needsReview && t.classificationSource !== "unknown")
@@ -138,6 +145,14 @@ export function Dashboard({ transactions, categories, classificationLogs = [] }:
               </option>
             ))}
           </select>
+          <button
+            type="button"
+            onClick={() => openOverview(effectiveMonth ?? null)}
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 transition hover:border-emerald-500/40 hover:text-emerald-300"
+          >
+            <span>Yearly / Monthly</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
           <button
             onClick={() => setActivePage("import")}
             className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400"

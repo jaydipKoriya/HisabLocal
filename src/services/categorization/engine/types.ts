@@ -8,6 +8,7 @@ export interface TxInput {
   /** Integer paise */
   amount: number;
   direction: "debit" | "credit";
+  recurrenceHint?: string;
 }
 
 export type DecisionSource = "rule" | "knn" | "llm" | "none";

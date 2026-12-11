@@ -96,6 +96,7 @@ export async function classifySingleWithLlmFallback(params: {
     "Transaction to classify:",
     `Payee: ${params.tx.payeeName}`,
     params.tx.note ? `Note: ${params.tx.note}` : null,
+    params.tx.recurrenceHint ? `Recurrence: ${params.tx.recurrenceHint}` : null,
     `Amount: Rs ${rupees} (${params.tx.direction})`,
     "",
     'Return JSON only: {"category":"<valid_category_id>"}',

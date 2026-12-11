@@ -157,6 +157,8 @@ export async function normalizeTransactionsWithDiagnostics(
       accountId,
       transactionDate: parsedDate,
       rawDate: raw.date,
+      rowIndex: raw.rowIndex,
+      rawDirection: type === "credit" ? "credit" : "debit",
       description: raw.description.trim(),
       normalizedDescription,
       payeeName: parsedTx.payeeName,

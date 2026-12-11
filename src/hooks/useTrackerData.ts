@@ -8,6 +8,9 @@ import type {
   ClassificationLog,
   ImportBatch,
   MerchantRule,
+  MonthlyRollup,
+  RecurringSeries,
+  SettingRecord,
   Transaction,
 } from "../types";
 
@@ -63,6 +66,24 @@ export function useTrackerData() {
     [] as ClassificationLog[]
   );
 
+  const recurringSeries = useLiveQuery(
+    () => db.recurringSeries.toArray(),
+    [seeded],
+    [] as RecurringSeries[]
+  );
+
+  const monthlyRollups = useLiveQuery(
+    () => db.monthlyRollups.toArray(),
+    [seeded],
+    [] as MonthlyRollup[]
+  );
+
+  const settings = useLiveQuery(
+    () => db.settings.toArray(),
+    [seeded],
+    [] as SettingRecord[]
+  );
+
   return {
     seeded,
     accounts,
@@ -72,5 +93,8 @@ export function useTrackerData() {
     importBatches,
     budgets,
     classificationLogs,
+    recurringSeries,
+    monthlyRollups,
+    settings,
   };
 }
