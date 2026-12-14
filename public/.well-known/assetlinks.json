@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.netlify.hisablocal.twa",
+      "sha256_cert_fingerprints": [
+        "2F:62:BB:9C:E7:78:84:B9:D6:64:E5:78:49:5A:13:36:38:9C:7C:D8:11:A0:F9:00:D1:A0:56:5E:85:A3:7E:03"
+      ]
+    }
+  }
+]

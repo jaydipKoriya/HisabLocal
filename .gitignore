@@ -4,7 +4,16 @@ node_modules/
 # Build & PWA outputs
 dist/
 dev-dist/
+dist-apk/
+*.apk
+*.aab
+*.idsig
+*.keystore
+*.jks
 *.local
+twa-android/.gradle/
+twa-android/build/
+twa-android/app/build/
 
 # TypeScript & test caches
 *.tsbuildinfo
